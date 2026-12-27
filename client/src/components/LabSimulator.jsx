@@ -110,7 +110,7 @@ export default function LabSimulator({ lab, user, onBack }) {
   const [newFileName, setNewFileName] = useState("");
   const [showNewFile, setShowNewFile] = useState(false);
   const [viewMode, setViewMode] = useState(lab.mode === "dsa" ? "visual" : "code"); // code | visual | quiz
-  const [visConfig, setVisConfig] = useState({ mode: "sort", algo: "bubble", autoPlay: false });
+  const [visConfig, setVisConfig] = useState({ mode: "sort", algo: "bubble", autoPlay: false, title: "1. Bubble Sort" });
 
   const editorRef = useRef(null);
   const monacoRef = useRef(null);
@@ -177,15 +177,18 @@ export default function LabSimulator({ lab, user, onBack }) {
     }, 180);
   }
 
-  function syncDsaConfig(fname) {
+  function syncDsaConfig(fname, title = "") {
     const f = String(fname || "").toLowerCase();
-    if (f.includes("selection")) return { mode: "sort", algo: "selection", autoPlay: true };
-    if (f.includes("insertion")) return { mode: "sort", algo: "insertion", autoPlay: true };
-    if (f.includes("merge")) return { mode: "sort", algo: "merge", autoPlay: true };
-    if (f.includes("quick")) return { mode: "sort", algo: "quick", autoPlay: true };
-    if (f.includes("bst")) return { mode: "bst", algo: "bubble", autoPlay: false };
-    if (f.includes("bfs") || f.includes("dfs")) return { mode: "graph", algo: "bubble", autoPlay: false };
-    return { mode: "sort", algo: "bubble", autoPlay: true };
+    if (f.includes("selection")) return { mode: "sort", algo: "selection", autoPlay: true, title };
+    if (f.includes("insertion")) return { mode: "sort", algo: "insertion", autoPlay: true, title };
+    if (f.includes("merge")) return { mode: "sort", algo: "merge", autoPlay: true, title };
+    if (f.includes("quick")) return { mode: "sort", algo: "quick", autoPlay: true, title };
+    if (f.includes("binary_search") || f.includes("binary-search") || f.includes("search")) return { mode: "binary_search", algo: "bubble", autoPlay: true, title };
+    if (f.includes("stack")) return { mode: "stack", algo: "bubble", autoPlay: false, title };
+    if (f.includes("queue")) return { mode: "queue", algo: "bubble", autoPlay: false, title };
+    if (f.includes("bst") || f.includes("tree")) return { mode: "bst", algo: "bubble", autoPlay: false, title };
+    if (f.includes("bfs") || f.includes("dfs") || f.includes("graph")) return { mode: "graph", algo: "bubble", autoPlay: true, title };
+    return { mode: "sort", algo: "bubble", autoPlay: true, title };
   }
 
   // VS Code keyboard shortcuts: Ctrl+B (Files), Ctrl+` (Terminal)
@@ -239,6 +242,9 @@ export default function LabSimulator({ lab, user, onBack }) {
         setCode(first.starter_code);
         setStdin(first.sample_stdin || "");
         setPreviewDoc(first.starter_code);
+        if (lab.mode === "dsa") {
+          setVisConfig({ ...syncDsaConfig(first.filename, first.title), autoPlay: false });
+        }
       }
       setOutput(null);
       setSim85(createInitial8085());
@@ -258,7 +264,7 @@ export default function LabSimulator({ lab, user, onBack }) {
     setPhase("idle");
     setSim85(createInitial8085());
     if (isDsa) {
-      setVisConfig(syncDsaConfig(p.filename));
+      setVisConfig(syncDsaConfig(p.filename, p.title));
     } else {
       setShowEditor(true);
     }
@@ -274,6 +280,7 @@ export default function LabSimulator({ lab, user, onBack }) {
     setOutput(null);
     setPhase("idle");
     setSim85(createInitial8085());
+    if (isDsa) setVisConfig({ ...syncDsaConfig(f.filename, f.filename), autoPlay: false });
     setViewMode("code");
     setShowEditor(true);
   }
@@ -338,7 +345,7 @@ export default function LabSimulator({ lab, user, onBack }) {
   async function handleRun(overrideCode) {
     const src = typeof overrideCode === "string" ? overrideCode : code;
     if (isDsa && viewMode === "visual") {
-      setVisConfig(syncDsaConfig(filename));
+      setVisConfig(syncDsaConfig(filename, visConfig.title));
       setShowTerminal(true);
       setTermTab("TERMINAL");
     } else if (!isDsa) {
@@ -685,7 +692,7 @@ export default function LabSimulator({ lab, user, onBack }) {
             /* DSA Full-Width Animated Visualizer (NO right-side code panel!) */
             <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
               <div className="flex-1 overflow-auto bg-freeze text-heavy">
-                <DSAVisualizer initialMode={visConfig.mode} initialAlgo={visConfig.algo} autoPlay={visConfig.autoPlay} />
+                <DSAVisualizer initialMode={visConfig.mode} initialAlgo={visConfig.algo} autoPlay={visConfig.autoPlay} activeTitle={visConfig.title} />
               </div>
               {terminalPanel}
             </div>
