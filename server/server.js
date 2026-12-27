@@ -9,7 +9,14 @@ const express = require("express");
 const cors = require("cors");
 const { studentsDb, staffDb, adminDb, labDb, hashPassword, verifyPassword, logAction } = require("./db");
 const { CLASSES } = require("./curriculum");
-const { runCode, WANDBOX_URL } = require("./exec");
+const {
+  runCode,
+  startInteractiveRun,
+  pollInteractiveSession,
+  sendInteractiveInput,
+  killInteractiveSession,
+  WANDBOX_URL
+} = require("./exec");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -210,7 +217,7 @@ app.get("/api/labs/:labId/programs", authMiddleware, (req, res) => {
   res.json({ lab, programs, customFiles });
 });
 
-// ---------- Code Execution ----------
+// ---------- Code Execution (Batch + Interactive Terminal) ----------
 app.post("/api/run", authMiddleware, async (req, res) => {
   const { language, code, stdin = "", filename } = req.body || {};
   if (!language || typeof code !== "string") {
@@ -218,6 +225,32 @@ app.post("/api/run", authMiddleware, async (req, res) => {
   }
   const result = await runCode({ language, code, stdin, filename });
   res.json(result);
+});
+
+app.post("/api/run/start", authMiddleware, async (req, res) => {
+  const { language, code, stdin = "" } = req.body || {};
+  if (!language || typeof code !== "string") {
+    return res.status(400).json({ error: "Both 'language' and 'code' are required." });
+  }
+  const result = await startInteractiveRun({ userId: req.user.id, language, code, stdin });
+  res.json(result);
+});
+
+app.get("/api/run/poll/:sessionId", authMiddleware, (req, res) => {
+  const outCursor = parseInt(req.query.out || "0", 10) || 0;
+  const errCursor = parseInt(req.query.err || "0", 10) || 0;
+  const data = pollInteractiveSession(req.user.id, req.params.sessionId, outCursor, errCursor);
+  res.json(data);
+});
+
+app.post("/api/run/input/:sessionId", authMiddleware, (req, res) => {
+  const { text = "", eof = false } = req.body || {};
+  const data = sendInteractiveInput(req.user.id, req.params.sessionId, String(text), Boolean(eof));
+  res.json(data);
+});
+
+app.post("/api/run/kill/:sessionId", authMiddleware, (req, res) => {
+  res.json(killInteractiveSession(req.user.id, req.params.sessionId));
 });
 
 // ---------- Student Custom Files ----------

@@ -52,6 +52,10 @@ export const API = {
   getLabs: (degree, semester) => api.get("/labs", { params: { degree, semester } }).then((r) => r.data.labs),
   getLabPrograms: (labId) => api.get(`/labs/${labId}/programs`).then((r) => r.data),
   runCode: (payload) => api.post("/run", payload).then((r) => r.data),
+  runStart: (payload) => api.post("/run/start", payload).then((r) => r.data),
+  runPoll: (sessionId, out = 0, err = 0) => api.get(`/run/poll/${sessionId}`, { params: { out, err } }).then((r) => r.data),
+  runInput: (sessionId, text, eof = false) => api.post(`/run/input/${sessionId}`, { text, eof }).then((r) => r.data),
+  runKill: (sessionId) => api.post(`/run/kill/${sessionId}`).then((r) => r.data),
 
   saveFile: (payload) => api.post("/student/files", payload).then((r) => r.data),
   deleteFile: (id) => api.delete(`/student/files/${id}`).then((r) => r.data),

@@ -86,6 +86,16 @@ function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
 }
 
+function needsCloudInput(lang, code) {
+  const src = String(code || "");
+  if (lang === "c") return /\b(scanf|gets|fgets|getchar|getline)\s*\(/.test(src);
+  if (lang === "cpp") return /\b(cin\s*>>|getline\s*\(|scanf\s*\(|getchar\s*\()/.test(src);
+  if (lang === "php") return /\b(fgets\s*\(\s*STDIN|readline\s*\(|fscanf\s*\(\s*STDIN)/i.test(src);
+  if (lang === "r") return /\b(readline\s*\(|scan\s*\(|readLines\s*\(\s*["']stdin)/i.test(src);
+  if (lang === "bash") return /(^|[;\n|&])\s*read(\s|$)/.test(src);
+  return false;
+}
+
 export default function LabSimulator({ lab, user, onBack }) {
   const [programs, setPrograms] = useState([]);
   const [customFiles, setCustomFiles] = useState([]);
@@ -130,6 +140,13 @@ export default function LabSimulator({ lab, user, onBack }) {
   const [autoSave, setAutoSave] = useState(true);
   const [saveState, setSaveState] = useState("idle"); // idle | dirty | saving | saved | error
 
+  // Interactive Terminal state (live stdin/stdout/stderr streaming + inline cloud input prompt)
+  const [sessionId, setSessionId] = useState(null);
+  const [termLog, setTermLog] = useState([]); // [{ type: "cmd"|"out"|"err"|"in"|"sys", text }]
+  const [termInput, setTermInput] = useState("");
+  const [awaitingCloudInput, setAwaitingCloudInput] = useState(false);
+  const [pendingCloudCode, setPendingCloudCode] = useState(null);
+
   const editorRef = useRef(null);
   const monacoRef = useRef(null);
   const decoRef = useRef([]);
@@ -137,6 +154,11 @@ export default function LabSimulator({ lab, user, onBack }) {
   const lastSavedRef = useRef({ key: "", code: "" });
   const autoSaveTimerRef = useRef(null);
   const saveFnRef = useRef(null);
+  const pollTimerRef = useRef(null);
+  const sessionIdRef = useRef(null);
+  const cursorsRef = useRef({ out: 0, err: 0 });
+  const termInputRef = useRef(null);
+  const termEndRef = useRef(null);
 
   const isHtml = language === "html";
   const is8085 = language === "asm8085";
@@ -189,6 +211,46 @@ export default function LabSimulator({ lab, user, onBack }) {
     if (stepTimerRef.current) { clearInterval(stepTimerRef.current); stepTimerRef.current = null; }
   }
 
+  function clearPollTimer() {
+    if (pollTimerRef.current) { clearInterval(pollTimerRef.current); pollTimerRef.current = null; }
+  }
+
+  function stopInteractive(sendKill = true) {
+    clearPollTimer();
+    const sid = sessionIdRef.current;
+    sessionIdRef.current = null;
+    setSessionId(null);
+    setAwaitingCloudInput(false);
+    setPendingCloudCode(null);
+    if (sid && sendKill) {
+      API.runKill(sid).catch(() => {});
+    }
+  }
+
+  function appendLog(type, text) {
+    if (!text && text !== "") return;
+    setTermLog((prev) => [...prev, { type, text }]);
+  }
+
+  useEffect(() => {
+    if (termEndRef.current) {
+      termEndRef.current.scrollIntoView({ behavior: "auto", block: "end" });
+    }
+  }, [termLog, busy, awaitingCloudInput]);
+
+  useEffect(() => {
+    if ((sessionId || awaitingCloudInput) && showTerminal && termTab === "TERMINAL") {
+      setTimeout(() => termInputRef.current?.focus(), 60);
+    }
+  }, [sessionId, awaitingCloudInput, showTerminal, termTab]);
+
+  useEffect(() => {
+    return () => {
+      clearStepTimer();
+      stopInteractive(true);
+    };
+  }, []);
+
   function starterForLang(fname, lang) {
     if (lang === "python" || lang === "r" || lang === "bash") return `# Custom file: ${fname}\n`;
     if (lang === "sql") return `-- Custom file: ${fname}\n`;
@@ -200,9 +262,13 @@ export default function LabSimulator({ lab, user, onBack }) {
 
   function resetWorkflow(nextDoc = "", hidePanels = false) {
     clearStepTimer();
+    stopInteractive(true);
     setPhase("idle");
     setActiveStep(0);
     setOutput(null);
+    setTermLog([]);
+    setTermInput("");
+    setBusy(false);
     setPreviewDoc(nextDoc);
     setSim85(createInitial8085());
     setCursorPos({ ln: 1, col: 1 });
@@ -547,8 +613,116 @@ export default function LabSimulator({ lab, user, onBack }) {
     setTermTab("TERMINAL");
   }
 
+  async function executeCloudWithStdin(src, collectedStdin) {
+    setAwaitingCloudInput(false);
+    setPendingCloudCode(null);
+    setBusy(true);
+    startWorkflowAnim();
+    try {
+      const res = await API.runStart({ language, code: src, stdin: collectedStdin });
+      clearStepTimer();
+      const r = res.result || res;
+      if (r.stdout) appendLog("out", r.stdout);
+      if (r.stderr) appendLog("err", r.stderr);
+      setOutput(r);
+      setActiveStep(4);
+      setPhase(r.ok ? "success" : "error");
+    } catch (err) {
+      clearStepTimer();
+      const msg = err.response?.data?.error || err.message;
+      appendLog("err", msg);
+      setOutput({ ok: false, stdout: "", stderr: msg, engine: "API" });
+      setPhase("error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function startPollingSession(sid, engine) {
+    sessionIdRef.current = sid;
+    setSessionId(sid);
+    cursorsRef.current = { out: 0, err: 0 };
+    clearPollTimer();
+
+    pollTimerRef.current = setInterval(async () => {
+      if (sessionIdRef.current !== sid) {
+        clearPollTimer();
+        return;
+      }
+      try {
+        const data = await API.runPoll(sid, cursorsRef.current.out, cursorsRef.current.err);
+        if (data.stdoutChunk) appendLog("out", data.stdoutChunk);
+        if (data.stderrChunk) appendLog("err", data.stderrChunk);
+        cursorsRef.current = { out: data.outCursor ?? cursorsRef.current.out, err: data.errCursor ?? cursorsRef.current.err };
+
+        if (data.done) {
+          clearPollTimer();
+          clearStepTimer();
+          sessionIdRef.current = null;
+          setSessionId(null);
+          setBusy(false);
+          const ok = (data.exitCode ?? 0) === 0;
+          setOutput({
+            ok,
+            stdout: data.stdout || "",
+            stderr: data.stderr || "",
+            exitCode: data.exitCode,
+            engine: data.engine || engine,
+            durationMs: data.durationMs
+          });
+          setActiveStep(4);
+          setPhase(ok ? "success" : "error");
+        }
+      } catch {
+        clearPollTimer();
+        clearStepTimer();
+        sessionIdRef.current = null;
+        setSessionId(null);
+        setBusy(false);
+      }
+    }, 120);
+  }
+
+  async function handleSendTerminalInput(e, sendEof = false) {
+    if (e) e.preventDefault();
+    const val = termInput;
+
+    // Case 1: Inline stdin prompt for Wandbox cloud language (C / C++ / PHP / R / Bash)
+    if (awaitingCloudInput && pendingCloudCode !== null) {
+      setTermInput("");
+      if (val) appendLog("in", `${val}\n`);
+      await executeCloudWithStdin(pendingCloudCode, val);
+      return;
+    }
+
+    // Case 2: Live interactive running process (Python / Java / Node.js / local gcc/g++)
+    if (sessionIdRef.current) {
+      setTermInput("");
+      appendLog("in", `${val}\n`);
+      try {
+        await API.runInput(sessionIdRef.current, val, sendEof);
+      } catch (err) {
+        appendLog("err", err.message || "Failed to send input");
+      }
+      setTimeout(() => termInputRef.current?.focus(), 20);
+    }
+  }
+
+  function handleStopRun() {
+    if (!sessionIdRef.current && !awaitingCloudInput) return;
+    stopInteractive(true);
+    clearStepTimer();
+    setBusy(false);
+    setPhase("idle");
+    appendLog("sys", "\n[Stopped by user]\n");
+  }
+
   async function handleRun(overrideCode) {
     const src = typeof overrideCode === "string" ? overrideCode : code;
+    stopInteractive(true);
+    setTermInput("");
+    setTermLog([{ type: "cmd", text: cmdString }]);
+
     if (isDsa && viewMode === "visual") {
       setVisConfig(syncDsaConfig(filename, visConfig.title));
       setShowTerminal(true);
@@ -569,8 +743,10 @@ export default function LabSimulator({ lab, user, onBack }) {
         clearStepTimer();
         setPhase("success");
         setActiveStep(4);
-        setOutput({ ok: true, stdout: "HTML/CSS/JS rendered cleanly in live preview.", stderr: "", engine: "Browser Iframe", durationMs: 12 });
-      }, 300);
+        const msg = "HTML/CSS/JS rendered cleanly in live preview.";
+        appendLog("out", msg);
+        setOutput({ ok: true, stdout: msg, stderr: "", engine: "Browser Iframe", durationMs: 12 });
+      }, 280);
       return;
     }
 
@@ -580,10 +756,23 @@ export default function LabSimulator({ lab, user, onBack }) {
       setTimeout(() => {
         clearStepTimer();
         setSim85(result);
-        setOutput({ ok: true, stdout: result.trace.join("\n"), stderr: "", engine: "Sim8085", durationMs: 8 });
+        const trace = result.trace.join("\n");
+        appendLog("out", trace);
+        setOutput({ ok: true, stdout: trace, stderr: "", engine: "Sim8085", durationMs: 8 });
         setPhase("success");
         setActiveStep(4);
-      }, 280);
+      }, 260);
+      return;
+    }
+
+    // For cloud-executed languages that need input and no stdin was pre-filled, prompt interactively right inside Terminal!
+    const isCloudLang = ["c", "cpp", "php", "r", "bash"].includes(language);
+    if (isCloudLang && !stdin.trim() && needsCloudInput(language, src)) {
+      setPendingCloudCode(src);
+      setAwaitingCloudInput(true);
+      setPhase("running");
+      setOutput(null);
+      appendLog("sys", "Program needs input — type value(s) below (Shift+Enter for new line) and press Enter to Run:");
       return;
     }
 
@@ -591,16 +780,26 @@ export default function LabSimulator({ lab, user, onBack }) {
     setOutput(null);
     startWorkflowAnim();
     try {
-      const res = await API.runCode({ language, code: src, stdin, filename });
-      clearStepTimer();
-      setOutput(res);
-      setActiveStep(4);
-      setPhase(res.ok ? "success" : "error");
+      const res = await API.runStart({ language, code: src, stdin });
+      if (res.interactive && res.sessionId) {
+        appendLog("sys", `[Interactive session started — ${res.engine}. Type input below & press Enter]\n`);
+        startPollingSession(res.sessionId, res.engine);
+      } else {
+        clearStepTimer();
+        const r = res.result || res;
+        if (r.stdout) appendLog("out", r.stdout);
+        if (r.stderr) appendLog("err", r.stderr);
+        setOutput(r);
+        setActiveStep(4);
+        setPhase(r.ok ? "success" : "error");
+        setBusy(false);
+      }
     } catch (err) {
       clearStepTimer();
-      setOutput({ ok: false, stdout: "", stderr: err.response?.data?.error || err.message, engine: "API" });
+      const msg = err.response?.data?.error || err.message;
+      appendLog("err", msg);
+      setOutput({ ok: false, stdout: "", stderr: msg, engine: "API" });
       setPhase("error");
-    } finally {
       setBusy(false);
     }
   }
@@ -683,18 +882,30 @@ export default function LabSimulator({ lab, user, onBack }) {
             </button>
           </div>
           <div className="flex items-center gap-2 text-[11px] font-mono">
+            {(sessionId || awaitingCloudInput) && (
+              <button onClick={handleStopRun} className="px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-700 text-white font-bold">
+                ■ Stop
+              </button>
+            )}
             {output?.engine && <span className="hidden sm:inline text-ice">{output.engine}{output.durationMs !== undefined ? ` · ${output.durationMs}ms` : ""}</span>}
-            <button onClick={() => setOutput(null)} className="px-1.5 py-0.5 rounded text-slate-400 hover:text-white hover:bg-[#232a3e]">Clear</button>
+            <button onClick={() => { setOutput(null); setTermLog([]); }} className="px-1.5 py-0.5 rounded text-slate-400 hover:text-white hover:bg-[#232a3e]">Clear</button>
             <button onClick={() => setShowTerminal(false)} title="Hide Terminal (Ctrl+`)" className="px-1.5 py-0.5 rounded text-slate-400 hover:text-white hover:bg-[#232a3e] text-sm leading-none">×</button>
           </div>
         </div>
 
-        <div className="flex-1 overflow-auto p-3 font-mono text-xs">
+        <div
+          className="flex-1 overflow-auto p-3 font-mono text-xs cursor-text"
+          onClick={() => {
+            if (termTab === "TERMINAL" && (sessionId || awaitingCloudInput)) {
+              termInputRef.current?.focus();
+            }
+          }}
+        >
           {termTab === "INPUT" ? (
             <textarea
               value={stdin}
               onChange={(e) => setStdin(e.target.value)}
-              placeholder="Enter stdin values here (for scanf, input(), Scanner, cin)..."
+              placeholder="Optional: pre-fill batch stdin values here (one per line). Or just click ▶ Run and type interactively right inside TERMINAL!"
               className="w-full h-full bg-[#141a29] border border-[#2d3650] rounded p-2 text-ice font-mono text-xs outline-none focus:border-ice resize-none"
             />
           ) : termTab === "PROBLEMS" ? (
@@ -704,23 +915,84 @@ export default function LabSimulator({ lab, user, onBack }) {
               <pre className="text-rose-300 whitespace-pre-wrap">{output?.stderr}</pre>
             )
           ) : (
-            <div className="space-y-2">
-              <div className="text-slate-300">
-                <span className="text-sky-400">PS R:\CampusVLab\{lab.id}&gt;</span>{" "}
-                <span className="text-amber-300">{cmdString}</span>
-              </div>
-              {busy ? (
-                <div className="text-amber-300 animate-pulse">Running program...</div>
-              ) : !output ? (
-                <div className="text-slate-500">Click ▶ Run to execute and see output here.</div>
-              ) : output.ok ? (
-                <div className="flex items-start gap-2">
-                  <pre className="text-emerald-300 text-sm font-bold whitespace-pre-wrap">{output.stdout || "(no output)"}</pre>
-                  <span className="inline-grid place-items-center w-5 h-5 rounded bg-emerald-400 text-[#071a12] font-black text-xs shrink-0 mt-0.5">✓</span>
+            <div className="space-y-1">
+              {termLog.length === 0 && !busy && !awaitingCloudInput ? (
+                <div className="space-y-1">
+                  <div className="text-slate-300">
+                    <span className="text-sky-400">PS R:\CampusVLab\{lab.id}&gt;</span>{" "}
+                    <span className="text-amber-300">{cmdString}</span>
+                  </div>
+                  <div className="text-slate-500">Click ▶ Run to execute. Programs with input(), Scanner, prompt(), scanf(), cin, read work interactively right here!</div>
                 </div>
               ) : (
-                <pre className="text-rose-400 text-sm font-semibold whitespace-pre-wrap">{output.stderr || output.stdout || "Error executing code."}</pre>
+                <div className="whitespace-pre-wrap break-words leading-relaxed">
+                  {termLog.map((item, idx) => {
+                    if (item.type === "cmd") {
+                      return (
+                        <div key={idx} className="mb-1 text-slate-300">
+                          <span className="text-sky-400">PS R:\CampusVLab\{lab.id}&gt;</span>{" "}
+                          <span className="text-amber-300">{item.text}</span>
+                        </div>
+                      );
+                    }
+                    if (item.type === "sys") return <div key={idx} className="text-[11px] text-slate-400 italic">{item.text}</div>;
+                    if (item.type === "in") return <span key={idx} className="text-cyan-300 font-bold">{item.text}</span>;
+                    if (item.type === "err") return <span key={idx} className="text-rose-400 font-semibold">{item.text}</span>;
+                    return <span key={idx} className="text-emerald-300 text-[13px] font-bold">{item.text}</span>;
+                  })}
+                </div>
               )}
+
+              {/* Live Interactive Input Prompt right inside Terminal */}
+              {(sessionId || awaitingCloudInput) && (
+                <form onSubmit={(e) => handleSendTerminalInput(e, false)} className="flex items-start gap-2 pt-1.5">
+                  <span className="text-cyan-400 font-bold shrink-0 mt-1">&gt;</span>
+                  {awaitingCloudInput ? (
+                    <textarea
+                      ref={termInputRef}
+                      rows={1}
+                      value={termInput}
+                      onChange={(e) => setTermInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          handleSendTerminalInput(e, false);
+                        }
+                      }}
+                      placeholder="Type input value(s) & press Enter (Shift+Enter for new line)..."
+                      className="flex-1 bg-[#141a29] border border-cyan-400/70 rounded px-2 py-1 text-cyan-200 font-mono text-xs outline-none focus:border-cyan-300 resize-none"
+                    />
+                  ) : (
+                    <input
+                      ref={termInputRef}
+                      type="text"
+                      value={termInput}
+                      onChange={(e) => setTermInput(e.target.value)}
+                      placeholder="Waiting for input — type here & press Enter..."
+                      className="flex-1 bg-[#141a29] border border-cyan-400/70 rounded px-2 py-1 text-cyan-200 font-mono text-xs outline-none focus:border-cyan-300"
+                    />
+                  )}
+                  <button type="submit" className="px-2.5 py-1 rounded bg-cyan-500 hover:bg-cyan-400 text-[#071520] font-extrabold text-[11px] shrink-0">
+                    Send ↵
+                  </button>
+                  {sessionId && (
+                    <button type="button" onClick={(e) => handleSendTerminalInput(e, true)} title="Send EOF (Ctrl+D)" className="px-2 py-1 rounded border border-[#3a4563] text-slate-300 hover:text-white text-[11px] shrink-0">
+                      EOF
+                    </button>
+                  )}
+                </form>
+              )}
+
+              {busy && !sessionId && !awaitingCloudInput && (
+                <div className="text-amber-300 animate-pulse pt-1">Running program...</div>
+              )}
+
+              {!busy && !sessionId && !awaitingCloudInput && output && (
+                <div className={`text-[11px] pt-1 ${output.ok ? "text-emerald-400" : "text-rose-400"}`}>
+                  {output.ok ? "✓ Process exited with code 0" : `✗ Process exited (code ${output.exitCode ?? 1})`}
+                </div>
+              )}
+              <div ref={termEndRef} />
             </div>
           )}
         </div>
