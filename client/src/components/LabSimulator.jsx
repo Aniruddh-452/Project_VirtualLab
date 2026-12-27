@@ -111,6 +111,7 @@ export default function LabSimulator({ lab, user, onBack }) {
   const [showNewFile, setShowNewFile] = useState(false);
   const [viewMode, setViewMode] = useState(lab.mode === "dsa" ? "visual" : "code"); // code | visual | quiz
   const [visConfig, setVisConfig] = useState({ mode: "sort", algo: "bubble", autoPlay: false, title: "1. Bubble Sort" });
+  const [workflowResetKey, setWorkflowResetKey] = useState(0);
 
   const editorRef = useRef(null);
   const monacoRef = useRef(null);
@@ -166,6 +167,31 @@ export default function LabSimulator({ lab, user, onBack }) {
 
   function clearStepTimer() {
     if (stepTimerRef.current) { clearInterval(stepTimerRef.current); stepTimerRef.current = null; }
+  }
+
+  function starterForLang(fname, lang) {
+    if (lang === "python" || lang === "r" || lang === "bash") return `# Custom file: ${fname}\n`;
+    if (lang === "sql") return `-- Custom file: ${fname}\n`;
+    if (lang === "html") return `<!-- Custom file: ${fname} -->\n<!DOCTYPE html>\n<html>\n<body>\n  \n</body>\n</html>\n`;
+    if (lang === "asm8085") return `; Custom file: ${fname}\nHLT\n`;
+    if (lang === "php") return `<?php\n// Custom file: ${fname}\n`;
+    return `// Custom file: ${fname}\n`;
+  }
+
+  function resetWorkflow(nextDoc = "", hidePanels = false) {
+    clearStepTimer();
+    setPhase("idle");
+    setActiveStep(0);
+    setOutput(null);
+    setPreviewDoc(nextDoc);
+    setSim85(createInitial8085());
+    setCursorPos({ ln: 1, col: 1 });
+    setWorkflowResetKey((k) => k + 1);
+    if (hidePanels) {
+      setShowWorkflow(false);
+      setShowTerminal(false);
+      setTermTab("TERMINAL");
+    }
   }
 
   function startWorkflowAnim() {
@@ -253,16 +279,12 @@ export default function LabSimulator({ lab, user, onBack }) {
   }, [lab.id]);
 
   function loadProgram(p) {
-    clearStepTimer();
     setActiveKey(`prog:${p.id}`);
     setFilename(p.filename);
     setLanguage(p.language);
     setCode(p.starter_code);
     setStdin(p.sample_stdin || "");
-    setPreviewDoc(p.starter_code);
-    setOutput(null);
-    setPhase("idle");
-    setSim85(createInitial8085());
+    resetWorkflow(p.starter_code, false);
     if (isDsa) {
       setVisConfig(syncDsaConfig(p.filename, p.title));
     } else {
@@ -271,15 +293,12 @@ export default function LabSimulator({ lab, user, onBack }) {
   }
 
   function loadCustomFile(f) {
-    clearStepTimer();
     setActiveKey(`file:${f.id}`);
     setFilename(f.filename);
     setLanguage(f.language);
     setCode(f.code);
-    setPreviewDoc(f.code);
-    setOutput(null);
-    setPhase("idle");
-    setSim85(createInitial8085());
+    setStdin("");
+    resetWorkflow(f.code, false);
     if (isDsa) setVisConfig({ ...syncDsaConfig(f.filename, f.filename), autoPlay: false });
     setViewMode("code");
     setShowEditor(true);
@@ -297,18 +316,26 @@ export default function LabSimulator({ lab, user, onBack }) {
     const extMap = { c: "c", python: "py", java: "java", php: "php", r: "R", sql: "sql", bash: "sh", html: "html", asm8085: "asm" };
     const finalName = raw.includes(".") ? raw : `${raw}.${extMap[lab.default_lang] || "py"}`;
     const lang = guessLangFromFile(finalName, lab.default_lang);
-    const starter = `// Custom file: ${finalName}\n`;
+    const starter = starterForLang(finalName, lang);
     const res = await API.saveFile({ labId: lab.id, filename: finalName, language: lang, code: starter });
-    setCustomFiles(res.customFiles || []);
+    const files = res.customFiles || [];
+    setCustomFiles(files);
+    const created = files.find((f) => f.filename === res.filename);
+    if (created) setActiveKey(`file:${created.id}`);
     setFilename(res.filename);
     setLanguage(lang);
     setCode(starter);
+    setStdin("");
     setNewFileName("");
     setShowNewFile(false);
-    setPhase("idle");
+    // Reset workflow cleanly for the new file across ALL 12 labs
+    resetWorkflow(starter, true);
+    if (isDsa) {
+      setVisConfig({ ...syncDsaConfig(res.filename, res.filename), autoPlay: false });
+    }
     setViewMode("code");
     setShowEditor(true);
-    notify(`Created ${res.filename}`);
+    notify(`Created ${res.filename} (workflow reset)`);
   }
 
   async function handleSaveFile() {
@@ -692,7 +719,7 @@ export default function LabSimulator({ lab, user, onBack }) {
             /* DSA Full-Width Animated Visualizer (NO right-side code panel!) */
             <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
               <div className="flex-1 overflow-auto bg-freeze text-heavy">
-                <DSAVisualizer initialMode={visConfig.mode} initialAlgo={visConfig.algo} autoPlay={visConfig.autoPlay} activeTitle={visConfig.title} />
+                <DSAVisualizer key={workflowResetKey} initialMode={visConfig.mode} initialAlgo={visConfig.algo} autoPlay={visConfig.autoPlay} activeTitle={visConfig.title} />
               </div>
               {terminalPanel}
             </div>
@@ -735,6 +762,7 @@ export default function LabSimulator({ lab, user, onBack }) {
                     className={`${showEditor ? "shrink-0" : "flex-1"} min-h-[140px] overflow-hidden`}
                   >
                     <WorkflowPanel
+                      key={workflowResetKey}
                       language={language}
                       code={code}
                       stdin={stdin}
