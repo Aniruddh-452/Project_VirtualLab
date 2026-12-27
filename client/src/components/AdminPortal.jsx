@@ -2,6 +2,29 @@
 import React, { useEffect, useState } from "react";
 import { API } from "../api";
 
+const IST_FORMATTER = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "Asia/Kolkata",
+  year: "numeric",
+  month: "short",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: true
+});
+
+function formatChennaiTime(value) {
+  if (!value) return "—";
+  const raw = String(value).trim();
+  // SQLite datetime('now') stores UTC as "YYYY-MM-DD HH:MM:SS" without "Z"
+  const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(raw)
+    ? `${raw.replace(" ", "T")}Z`
+    : raw;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return raw;
+  return `${IST_FORMATTER.format(d)} IST`;
+}
+
 export default function AdminPortal({ user }) {
   const [data, setData] = useState(null);
   const [tab, setTab] = useState("students"); // students | staff | admins | submissions | logs
@@ -22,14 +45,17 @@ export default function AdminPortal({ user }) {
     if (!data) return;
     let headers = [], rows = [];
     if (["students", "staff", "admins"].includes(tab)) {
-      headers = ["ID", "Name", "Email", "Class", "Semester", "DB File", "Last Login"];
-      rows = data[tab].map((u) => [u.identifier, u.name, u.email, u.className, u.semester, u.dbFile, u.lastLoginAt || ""]);
+      headers = ["ID", "Name", "Email", "Class", "Semester", "DB File", "Last Login (IST)"];
+      rows = data[tab].map((u) => [u.identifier, u.name, u.email, u.className, u.semester, u.dbFile, u.lastLoginAt ? formatChennaiTime(u.lastLoginAt) : ""]);
     } else if (tab === "submissions") {
-      headers = ["Roll No", "Student", "Class", "Sem", "Lab", "File", "Mark", "Status", "Submitted"];
-      rows = data.submissions.map((s) => [s.roll_no, s.student_name, s.class_name, s.semester, s.lab_title, s.filename, s.mark ?? "", s.status, s.submitted_at]);
+      headers = ["Roll No", "Student", "Class", "Sem", "Lab", "File", "Mark", "Status", "Submitted (IST)"];
+      rows = data.submissions.map((s) => [s.roll_no, s.student_name, s.class_name, s.semester, s.lab_title, s.filename, s.mark ?? "", s.status, formatChennaiTime(s.submitted_at)]);
+    } else if (tab === "quizzes") {
+      headers = ["Roll No", "Student", "Class", "Sem", "Lab", "Score", "Percent", "Submitted (IST)"];
+      rows = (data.quizzes || []).map((q) => [q.roll_no, q.student_name, q.class_name, q.semester, q.lab_title, `${q.score}/${q.total}`, `${q.percent}%`, formatChennaiTime(q.submitted_at)]);
     } else {
-      headers = ["Time", "Role", "Actor", "ID", "Action", "Details"];
-      rows = data.logs.map((l) => [l.created_at, l.role, l.actor_name, l.actor_id, l.action, l.details]);
+      headers = ["Time (IST)", "Role", "Actor", "ID", "Action", "Details"];
+      rows = data.logs.map((l) => [formatChennaiTime(l.created_at), l.role, l.actor_name, l.actor_id, l.action, l.details]);
     }
     const csv = [headers, ...rows].map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(",")).join("\n");
     const a = document.createElement("a");
@@ -178,7 +204,7 @@ export default function AdminPortal({ user }) {
                   <td className="px-4 py-2">{q.lab_title}</td>
                   <td className="px-4 py-2 font-mono font-bold">{q.score}/{q.total}</td>
                   <td className="px-4 py-2 font-bold">{q.percent}%</td>
-                  <td className="px-4 py-2 text-xs font-mono text-slate-500">{q.submitted_at}</td>
+                  <td className="px-4 py-2 text-xs font-mono text-slate-500 whitespace-nowrap">{formatChennaiTime(q.submitted_at)}</td>
                 </tr>
               ))}
             </tbody>
@@ -189,7 +215,7 @@ export default function AdminPortal({ user }) {
           <table className="w-full text-xs">
             <thead className="bg-freeze uppercase text-heavy">
               <tr>
-                <th className="px-4 py-2.5 text-left">Timestamp</th>
+                <th className="px-4 py-2.5 text-left">Timestamp (IST · Chennai)</th>
                 <th className="px-4 py-2.5 text-left">Role</th>
                 <th className="px-4 py-2.5 text-left">Actor</th>
                 <th className="px-4 py-2.5 text-left">Action</th>
@@ -199,7 +225,7 @@ export default function AdminPortal({ user }) {
             <tbody>
               {data.logs.map((l) => (
                 <tr key={l.id} className="border-t border-slate-100">
-                  <td className="px-4 py-2 font-mono text-slate-500">{l.created_at}</td>
+                  <td className="px-4 py-2 font-mono text-slate-500 whitespace-nowrap">{formatChennaiTime(l.created_at)}</td>
                   <td className="px-4 py-2 font-bold uppercase">{l.role}</td>
                   <td className="px-4 py-2">{l.actor_name} ({l.actor_id})</td>
                   <td className="px-4 py-2 font-mono font-bold text-violet">{l.action}</td>
