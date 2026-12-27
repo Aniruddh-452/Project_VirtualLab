@@ -772,7 +772,6 @@ export default function LabSimulator({ lab, user, onBack }) {
       setAwaitingCloudInput(true);
       setPhase("running");
       setOutput(null);
-      appendLog("sys", "Program needs input — type value(s) below (Shift+Enter for new line) and press Enter to Run:");
       return;
     }
 
@@ -782,7 +781,6 @@ export default function LabSimulator({ lab, user, onBack }) {
     try {
       const res = await API.runStart({ language, code: src, stdin });
       if (res.interactive && res.sessionId) {
-        appendLog("sys", `[Interactive session started — ${res.engine}. Type input below & press Enter]\n`);
         startPollingSession(res.sessionId, res.engine);
       } else {
         clearStepTimer();
@@ -807,11 +805,13 @@ export default function LabSimulator({ lab, user, onBack }) {
   function handleStep8085() {
     const lines = parse8085Program(code);
     const next = step8085(sim85, lines);
+    const trace = next.trace.join("\n");
     setSim85(next);
     setPhase("success");
     setShowTerminal(true);
     setTermTab("TERMINAL");
-    setOutput({ ok: true, stdout: next.trace.join("\n"), stderr: "", engine: "Sim8085 (Step)" });
+    setTermLog([{ type: "cmd", text: cmdString }, { type: "out", text: trace }]);
+    setOutput({ ok: true, stdout: trace, stderr: "", engine: "Sim8085 (Step)" });
   }
 
   async function handleSubmitRecord() {
@@ -915,38 +915,33 @@ export default function LabSimulator({ lab, user, onBack }) {
               <pre className="text-rose-300 whitespace-pre-wrap">{output?.stderr}</pre>
             )
           ) : (
-            <div className="space-y-1">
+            <div className="space-y-0.5 text-[13px] leading-relaxed">
               {termLog.length === 0 && !busy && !awaitingCloudInput ? (
-                <div className="space-y-1">
-                  <div className="text-slate-300">
-                    <span className="text-sky-400">PS R:\CampusVLab\{lab.id}&gt;</span>{" "}
-                    <span className="text-amber-300">{cmdString}</span>
-                  </div>
-                  <div className="text-slate-500">Click ▶ Run to execute. Programs with input(), Scanner, prompt(), scanf(), cin, read work interactively right here!</div>
+                <div className="text-slate-300">
+                  <span className="text-sky-400">PS R:\CampusVLab\{lab.id}&gt;</span>{" "}
                 </div>
               ) : (
-                <div className="whitespace-pre-wrap break-words leading-relaxed">
+                <div className="whitespace-pre-wrap break-words">
                   {termLog.map((item, idx) => {
                     if (item.type === "cmd") {
                       return (
                         <div key={idx} className="mb-1 text-slate-300">
                           <span className="text-sky-400">PS R:\CampusVLab\{lab.id}&gt;</span>{" "}
-                          <span className="text-amber-300">{item.text}</span>
+                          <span className="text-slate-100">{item.text}</span>
                         </div>
                       );
                     }
-                    if (item.type === "sys") return <div key={idx} className="text-[11px] text-slate-400 italic">{item.text}</div>;
-                    if (item.type === "in") return <span key={idx} className="text-cyan-300 font-bold">{item.text}</span>;
-                    if (item.type === "err") return <span key={idx} className="text-rose-400 font-semibold">{item.text}</span>;
-                    return <span key={idx} className="text-emerald-300 text-[13px] font-bold">{item.text}</span>;
+                    if (item.type === "sys") return <div key={idx} className="text-slate-400">{item.text}</div>;
+                    if (item.type === "in") return <span key={idx} className="text-white">{item.text}</span>;
+                    if (item.type === "err") return <span key={idx} className="text-rose-400">{item.text}</span>;
+                    return <span key={idx} className="text-emerald-300">{item.text}</span>;
                   })}
                 </div>
               )}
 
-              {/* Live Interactive Input Prompt right inside Terminal */}
+              {/* Seamless normal terminal input (just type & press Enter) */}
               {(sessionId || awaitingCloudInput) && (
-                <form onSubmit={(e) => handleSendTerminalInput(e, false)} className="flex items-start gap-2 pt-1.5">
-                  <span className="text-cyan-400 font-bold shrink-0 mt-1">&gt;</span>
+                <form onSubmit={(e) => handleSendTerminalInput(e, false)} className="flex items-start gap-1">
                   {awaitingCloudInput ? (
                     <textarea
                       ref={termInputRef}
@@ -959,8 +954,8 @@ export default function LabSimulator({ lab, user, onBack }) {
                           handleSendTerminalInput(e, false);
                         }
                       }}
-                      placeholder="Type input value(s) & press Enter (Shift+Enter for new line)..."
-                      className="flex-1 bg-[#141a29] border border-cyan-400/70 rounded px-2 py-1 text-cyan-200 font-mono text-xs outline-none focus:border-cyan-300 resize-none"
+                      placeholder="Enter input..."
+                      className="flex-1 bg-transparent border-0 text-white font-mono text-[13px] outline-none resize-none placeholder:text-slate-500 p-0"
                     />
                   ) : (
                     <input
@@ -968,28 +963,26 @@ export default function LabSimulator({ lab, user, onBack }) {
                       type="text"
                       value={termInput}
                       onChange={(e) => setTermInput(e.target.value)}
-                      placeholder="Waiting for input — type here & press Enter..."
-                      className="flex-1 bg-[#141a29] border border-cyan-400/70 rounded px-2 py-1 text-cyan-200 font-mono text-xs outline-none focus:border-cyan-300"
+                      onKeyDown={(e) => {
+                        if (e.ctrlKey && e.key.toLowerCase() === "d") {
+                          e.preventDefault();
+                          handleSendTerminalInput(e, true);
+                        }
+                      }}
+                      className="flex-1 bg-transparent border-0 text-white font-mono text-[13px] outline-none p-0 caret-white"
+                      autoFocus
                     />
-                  )}
-                  <button type="submit" className="px-2.5 py-1 rounded bg-cyan-500 hover:bg-cyan-400 text-[#071520] font-extrabold text-[11px] shrink-0">
-                    Send ↵
-                  </button>
-                  {sessionId && (
-                    <button type="button" onClick={(e) => handleSendTerminalInput(e, true)} title="Send EOF (Ctrl+D)" className="px-2 py-1 rounded border border-[#3a4563] text-slate-300 hover:text-white text-[11px] shrink-0">
-                      EOF
-                    </button>
                   )}
                 </form>
               )}
 
               {busy && !sessionId && !awaitingCloudInput && (
-                <div className="text-amber-300 animate-pulse pt-1">Running program...</div>
+                <div className="text-slate-400">Running...</div>
               )}
 
               {!busy && !sessionId && !awaitingCloudInput && output && (
-                <div className={`text-[11px] pt-1 ${output.ok ? "text-emerald-400" : "text-rose-400"}`}>
-                  {output.ok ? "✓ Process exited with code 0" : `✗ Process exited (code ${output.exitCode ?? 1})`}
+                <div className="pt-1 text-slate-300">
+                  <span className="text-sky-400">PS R:\CampusVLab\{lab.id}&gt;</span>
                 </div>
               )}
               <div ref={termEndRef} />
