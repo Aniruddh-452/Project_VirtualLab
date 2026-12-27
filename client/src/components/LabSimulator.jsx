@@ -650,11 +650,31 @@ export default function LabSimulator({ lab, user, onBack }) {
             <button onClick={() => setShowExplorer((v) => !v)} title="Show/Hide Files (Ctrl+B)" className={`w-8 h-8 rounded-lg grid place-items-center text-sm ${showExplorer ? "bg-[#232a3e] text-white border-l-2 border-ice" : "text-slate-400 hover:text-white"}`}>
               📁
             </button>
-            <button onClick={() => setShowEditor((v) => !v)} title="Show/Hide Editor" className={`w-8 h-8 rounded-lg grid place-items-center text-xs font-mono font-bold ${showEditor && viewMode === "code" ? "bg-[#232a3e] text-ice border-l-2 border-ice" : "text-slate-400 hover:text-white"}`}>
+            <button
+              onClick={() => {
+                if (viewMode !== "code") {
+                  setViewMode("code");
+                  setShowEditor(true);
+                } else {
+                  setShowEditor((v) => !v);
+                }
+              }}
+              title="Open / Show / Hide Code Editor"
+              className={`w-8 h-8 rounded-lg grid place-items-center text-xs font-mono font-bold ${showEditor && viewMode === "code" ? "bg-[#232a3e] text-ice border-l-2 border-ice" : "text-slate-400 hover:text-white"}`}
+            >
               {"{}"}
             </button>
             <button
-              onClick={() => (isDsa ? setViewMode("visual") : setShowWorkflow((v) => !v))}
+              onClick={() => {
+                if (isDsa) {
+                  setViewMode("visual");
+                } else if (viewMode !== "code") {
+                  setViewMode("code");
+                  setShowWorkflow(true);
+                } else {
+                  setShowWorkflow((v) => !v);
+                }
+              }}
               title={isDsa ? "Open DSA Workflow" : "Show/Hide Workflow"}
               className={`w-8 h-8 rounded-lg grid place-items-center text-sm ${(isDsa ? viewMode === "visual" : showWorkflow) ? "bg-[#232a3e] text-emerald-300 border-l-2 border-emerald-400" : "text-slate-400 hover:text-white"}`}
             >
