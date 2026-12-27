@@ -109,7 +109,7 @@ export default function LabSimulator({ lab, user, onBack }) {
   const [toast, setToast] = useState("");
   const [newFileName, setNewFileName] = useState("");
   const [showNewFile, setShowNewFile] = useState(false);
-  const [viewMode, setViewMode] = useState(lab.mode === "dsa" ? "visual" : "code"); // code | visual | quiz
+  const [viewMode, setViewMode] = useState("code"); // code | visual | quiz
   const [visConfig, setVisConfig] = useState({ mode: "sort", algo: "bubble", autoPlay: false, title: "1. Bubble Sort" });
   const [workflowResetKey, setWorkflowResetKey] = useState(0);
 
@@ -252,10 +252,11 @@ export default function LabSimulator({ lab, user, onBack }) {
     let cancel = false;
     clearStepTimer();
     setPhase("idle");
+    setShowExplorer(true);
     setShowEditor(true);
     setShowWorkflow(false);
     setShowTerminal(false);
-    setViewMode(lab.mode === "dsa" ? "visual" : "code");
+    setViewMode("code");
     API.getLabPrograms(lab.id).then((data) => {
       if (cancel) return;
       setPrograms(data.programs || []);
