@@ -105,9 +105,12 @@ export default function AuthPortal({ initialPortal = "student", onPortalChange, 
         {/* Left Portal Panel */}
         <div className={`md:col-span-5 bg-gradient-to-br ${info.grad} text-white p-8 flex flex-col justify-between gap-6`}>
           <div>
-            <div className="flex items-center gap-2.5 mb-6">
-              <div className="w-9 h-9 rounded-xl bg-white/20 flex items-center justify-center font-black">CS</div>
-              <span className="text-xl font-extrabold tracking-tight">CampusVLab</span>
+            <div className="flex items-center gap-3 mb-6">
+              <img src="/saasc-logo.jpg" alt="SAASC Logo" className="w-14 h-14 rounded-xl object-contain bg-white p-1 shadow-md shrink-0" />
+              <div>
+                <div className="text-xl font-extrabold tracking-tight leading-tight">SAASC Virtual Lab</div>
+                <div className="text-[11px] text-white/85 leading-snug">Srimad Andavan Arts &amp; Science College, Srirangam</div>
+              </div>
             </div>
             <span className="inline-block text-[11px] uppercase tracking-wider font-bold bg-white/20 px-2.5 py-1 rounded-full mb-3">
               {info.label}

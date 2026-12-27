@@ -1,5 +1,5 @@
 // server/server.js
-// Full-Stack Express Backend for CampusVLab
+// Full-Stack Express Backend for SAASC Virtual Lab
 // - Separate Auth (Login + Register) for Student, Staff, and Admin (3 separate SQLite DBs)
 // - 10 CS Labs x 10 Basic Programs = 100 Programs + Custom Student Files
 // - Student Record Submissions, Staff Grading/Marks, Admin Full DB Explorer & Audit Logs
@@ -437,5 +437,5 @@ app.delete("/api/admin/users/:role/:id", authMiddleware, requireRole("admin"), (
 });
 
 app.listen(PORT, () => {
-  console.log(`CampusVLab server running at http://localhost:${PORT}`);
+  console.log(`SAASC Virtual Lab server running at http://localhost:${PORT}`);
 });

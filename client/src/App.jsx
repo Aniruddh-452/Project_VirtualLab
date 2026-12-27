@@ -60,10 +60,8 @@ export default function App() {
       >
         <div className="h-14 px-4 border-b border-white/15 flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-ice via-lilac to-violet flex items-center justify-center font-black text-xs text-white">
-              CS
-            </div>
-            <span className="font-extrabold text-base">CampusVLab</span>
+            <img src="/saasc-logo.jpg" alt="SAASC Logo" className="w-8 h-8 rounded-lg object-contain bg-white p-0.5 shrink-0" />
+            <span className="font-extrabold text-sm leading-tight">SAASC Virtual Lab</span>
           </div>
           <button
             onClick={() => setMenuOpen(false)}
@@ -134,10 +132,8 @@ export default function App() {
         <div className="flex items-center gap-3">
           {toggleButton}
           <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-ice via-lilac to-violet flex items-center justify-center text-white font-black text-sm">
-              CS
-            </div>
-            <span className="font-extrabold text-lg tracking-tight text-heavy">CampusVLab</span>
+            <img src="/saasc-logo.jpg" alt="SAASC Logo" className="w-9 h-9 rounded-lg object-contain bg-white p-0.5 border border-slate-200 shrink-0" />
+            <span className="font-extrabold text-base sm:text-lg tracking-tight text-heavy">SAASC Virtual Lab</span>
             <span className="text-[11px] font-bold uppercase px-2 py-0.5 rounded-full bg-lilac text-heavy">
               {user ? user.role : authPortal}
             </span>

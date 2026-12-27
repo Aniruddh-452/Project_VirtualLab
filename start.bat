@@ -1,8 +1,8 @@
 @echo off
-title CampusVLab Launcher
+title SAASC Virtual Lab Launcher
 cd /d "%~dp0"
 echo ============================================================
-echo   CampusVLab - Starting Backend (5000) and Frontend (5173)
+echo   SAASC Virtual Lab - Starting Backend (5000) and Frontend (5173)
 echo ============================================================
 echo.
 
@@ -20,8 +20,8 @@ if not exist "client\node_modules\vite" (
   popd
 )
 
-start "CampusVLab Server (Port 5000)" cmd /k "cd /d "%~dp0server" && npm.cmd run dev"
-start "CampusVLab Client (Port 5173)" cmd /k "cd /d "%~dp0client" && npm.cmd run dev"
+start "SAASC Virtual Lab Server (Port 5000)" cmd /k "cd /d "%~dp0server" && npm.cmd run dev"
+start "SAASC Virtual Lab Client (Port 5173)" cmd /k "cd /d "%~dp0client" && npm.cmd run dev"
 
 timeout /t 3 /nobreak >nul
 start "" "http://localhost:5173"

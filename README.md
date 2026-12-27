@@ -1,4 +1,4 @@
-# CampusVLab — W3Schools-Style CS Virtual Lab
+# SAASC Virtual Lab — Srimad Andavan Arts & Science College
 my first change in karthib's repo
 Full-stack Virtual Computer Science Lab built with **React (Vite) + Tailwind CSS + Monaco Editor + Axios** (`client/`), **Node.js + Express + CORS + SQLite (`better-sqlite3`)** (`server/`), and the **Piston API** (`https://emkc.org/api/v2/piston/execute`).
 

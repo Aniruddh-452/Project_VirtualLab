@@ -918,7 +918,7 @@ export default function LabSimulator({ lab, user, onBack }) {
             <div className="space-y-0.5 text-[13px] leading-relaxed">
               {termLog.length === 0 && !busy && !awaitingCloudInput ? (
                 <div className="text-slate-300">
-                  <span className="text-sky-400">PS R:\CampusVLab\{lab.id}&gt;</span>{" "}
+                  <span className="text-sky-400">PS R:\SAASC-VLab\{lab.id}&gt;</span>{" "}
                 </div>
               ) : (
                 <div className="whitespace-pre-wrap break-words">
@@ -926,7 +926,7 @@ export default function LabSimulator({ lab, user, onBack }) {
                     if (item.type === "cmd") {
                       return (
                         <div key={idx} className="mb-1 text-slate-300">
-                          <span className="text-sky-400">PS R:\CampusVLab\{lab.id}&gt;</span>{" "}
+                          <span className="text-sky-400">PS R:\SAASC-VLab\{lab.id}&gt;</span>{" "}
                           <span className="text-slate-100">{item.text}</span>
                         </div>
                       );
@@ -982,7 +982,7 @@ export default function LabSimulator({ lab, user, onBack }) {
 
               {!busy && !sessionId && !awaitingCloudInput && output && (
                 <div className="pt-1 text-slate-300">
-                  <span className="text-sky-400">PS R:\CampusVLab\{lab.id}&gt;</span>
+                  <span className="text-sky-400">PS R:\SAASC-VLab\{lab.id}&gt;</span>
                 </div>
               )}
               <div ref={termEndRef} />
