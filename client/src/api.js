@@ -1,7 +1,15 @@
 // client/src/api.js
 import axios from "axios";
 
-const TOKEN_KEY = "cvlab_token";
+// Security: keep session token strictly in memory (never in localStorage/sessionStorage)
+// so every page refresh always requires a fresh login.
+const LEGACY_TOKEN_KEY = "cvlab_token";
+let memoryToken = null;
+
+try {
+  localStorage.removeItem(LEGACY_TOKEN_KEY);
+  sessionStorage.removeItem(LEGACY_TOKEN_KEY);
+} catch {}
 
 const api = axios.create({
   baseURL: "/api",
@@ -10,18 +18,27 @@ const api = axios.create({
 });
 
 api.interceptors.request.use((config) => {
-  const token = localStorage.getItem(TOKEN_KEY);
-  if (token) config.headers.Authorization = `Bearer ${token}`;
+  if (memoryToken) config.headers.Authorization = `Bearer ${memoryToken}`;
   return config;
 });
 
 export function setToken(token) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+  memoryToken = token || null;
 }
 
 export function getToken() {
-  return localStorage.getItem(TOKEN_KEY);
+  return memoryToken;
+}
+
+export function revokeSessionOnUnload() {
+  if (!memoryToken) return;
+  try {
+    fetch("/api/auth/logout", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${memoryToken}` },
+      keepalive: true
+    }).catch(() => {});
+  } catch {}
 }
 
 export const API = {

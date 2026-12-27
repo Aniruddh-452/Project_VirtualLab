@@ -1,6 +1,6 @@
 // client/src/App.jsx
 import React, { useEffect, useState } from "react";
-import { API, getToken, setToken } from "./api";
+import { API, revokeSessionOnUnload, setToken } from "./api";
 import AuthPortal from "./components/AuthPortal";
 import StudentPortal from "./components/StudentPortal";
 import StaffPortal from "./components/StaffPortal";
@@ -14,19 +14,15 @@ const PORTALS = [
 
 export default function App() {
   const [user, setUser] = useState(null);
-  const [checking, setChecking] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
   const [authPortal, setAuthPortal] = useState("student");
 
+  // Always start from Login on every refresh; revoke active server session on unload/reload.
   useEffect(() => {
-    if (!getToken()) {
-      setChecking(false);
-      return;
-    }
-    API.me()
-      .then((res) => setUser(res.user))
-      .catch(() => { setToken(null); setUser(null); })
-      .finally(() => setChecking(false));
+    setToken(null);
+    const onPageHide = () => revokeSessionOnUnload();
+    window.addEventListener("pagehide", onPageHide);
+    return () => window.removeEventListener("pagehide", onPageHide);
   }, []);
 
   async function handleLogout(nextPortal) {
@@ -128,10 +124,6 @@ export default function App() {
       <span className="w-4 h-0.5 bg-heavy rounded" />
     </button>
   );
-
-  if (checking) {
-    return <div className="min-h-screen grid place-items-center bg-freeze text-heavy font-bold">Loading CampusVLab...</div>;
-  }
 
   return (
     <div className="min-h-screen flex flex-col bg-freeze text-heavy">
