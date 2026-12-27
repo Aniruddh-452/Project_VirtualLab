@@ -1,13 +1,9 @@
 // client/src/components/LabSimulator.jsx
-// Full VS Code-style Interactive Lab Workbench (modeled after the analyzed workflow video):
-// - Top macOS/VS Code Title Bar with Run / Save / Submit / Download / Quiz (20)
-// - Far-Left Activity Bar (Explorer, Workflow, Run, Quiz)
-// - Collapsible Explorer Sidebar (My Files + 10 Basic Programs)
-// - Editor with Breadcrumb, Tab Bar & Active Execution Line Highlight
-// - Glowing 2-Box WorkflowPanel (Memory + Execution Pipeline / HTML Preview / SQL Table / 8085)
-// - Integrated Bottom Terminal (PROBLEMS | OUTPUT | TERMINAL | INPUT | CONSOLE)
-// - Bottom VS Code Status Bar (branch, errors, warnings, engine, Ln/Col, language)
-// * DSA Lab preserves: Files (Left) | Animation (Center) | Editor (Right) | Terminal (Bottom)
+// Full VS Code-style Interactive Lab Workbench:
+// - Large full-size Monaco Editor by default
+// - Toggleable Files Explorer (Ctrl+B), Toggleable Terminal (Ctrl+`), Optional Workflow Panel
+// - Output shows DIRECTLY inside TERMINAL (no separate OUTPUT section)
+// - DSA Lab: Full-width Animated Visualizer with NO right-side code panel
 
 import React, { useEffect, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
@@ -90,14 +86,19 @@ export default function LabSimulator({ lab, user, onBack }) {
   const [busy, setBusy] = useState(false);
   const [phase, setPhase] = useState("idle"); // idle | running | success | error
   const [activeStep, setActiveStep] = useState(0);
-  const [termTab, setTermTab] = useState("CONSOLE"); // PROBLEMS | OUTPUT | TERMINAL | INPUT | CONSOLE
+
+  // Toggleable VS Code panels (big editor by default!)
   const [showExplorer, setShowExplorer] = useState(true);
-  const [showWorkflow, setShowWorkflow] = useState(true);
+  const [showTerminal, setShowTerminal] = useState(false);
+  const [termTall, setTermTall] = useState(false);
+  const [termTab, setTermTab] = useState("TERMINAL"); // TERMINAL | PROBLEMS | INPUT
+  const [showWorkflow, setShowWorkflow] = useState(["html", "sql", "asm8085"].includes(lab.default_lang));
+
   const [cursorPos, setCursorPos] = useState({ ln: 1, col: 1 });
   const [toast, setToast] = useState("");
   const [newFileName, setNewFileName] = useState("");
   const [showNewFile, setShowNewFile] = useState(false);
-  const [viewMode, setViewMode] = useState("code"); // code | visual | quiz
+  const [viewMode, setViewMode] = useState(lab.mode === "dsa" ? "visual" : "code"); // code | visual | quiz
   const [visConfig, setVisConfig] = useState({ mode: "sort", algo: "bubble", autoPlay: false });
 
   const editorRef = useRef(null);
@@ -106,13 +107,12 @@ export default function LabSimulator({ lab, user, onBack }) {
   const stepTimerRef = useRef(null);
 
   const isHtml = language === "html";
-  const isSql = language === "sql";
   const is8085 = language === "asm8085";
   const isDsa = lab.mode === "dsa";
 
   function notify(msg) {
     setToast(msg);
-    setTimeout(() => setToast(""), 2600);
+    setTimeout(() => setToast(""), 2400);
   }
 
   function clearStepTimer() {
@@ -139,7 +139,22 @@ export default function LabSimulator({ lab, user, onBack }) {
     return { mode: "sort", algo: "bubble", autoPlay: true };
   }
 
-  // Highlight active execution line inside Monaco just like the video!
+  // VS Code keyboard shortcuts: Ctrl+B (Explorer), Ctrl+` (Terminal)
+  useEffect(() => {
+    function onKey(e) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setShowExplorer((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "`") {
+        e.preventDefault();
+        setShowTerminal((v) => !v);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Active execution line highlight inside Monaco
   useEffect(() => {
     const ed = editorRef.current;
     const mon = monacoRef.current;
@@ -159,6 +174,9 @@ export default function LabSimulator({ lab, user, onBack }) {
     let cancel = false;
     clearStepTimer();
     setPhase("idle");
+    setShowTerminal(false);
+    setShowWorkflow(["html", "sql", "asm8085"].includes(lab.default_lang));
+    setViewMode(lab.mode === "dsa" ? "visual" : "code");
     API.getLabPrograms(lab.id).then((data) => {
       if (cancel) return;
       setPrograms(data.programs || []);
@@ -174,7 +192,6 @@ export default function LabSimulator({ lab, user, onBack }) {
       }
       setOutput(null);
       setSim85(createInitial8085());
-      setViewMode("code");
     });
     return () => { cancel = true; clearStepTimer(); };
   }, [lab.id]);
@@ -190,6 +207,9 @@ export default function LabSimulator({ lab, user, onBack }) {
     setOutput(null);
     setPhase("idle");
     setSim85(createInitial8085());
+    if (isDsa) {
+      setVisConfig(syncDsaConfig(p.filename));
+    }
   }
 
   function loadCustomFile(f) {
@@ -202,6 +222,7 @@ export default function LabSimulator({ lab, user, onBack }) {
     setOutput(null);
     setPhase("idle");
     setSim85(createInitial8085());
+    setViewMode("code");
   }
 
   async function handleCreateFile(e) {
@@ -220,6 +241,7 @@ export default function LabSimulator({ lab, user, onBack }) {
     setNewFileName("");
     setShowNewFile(false);
     setPhase("idle");
+    setViewMode("code");
     notify(`Created ${res.filename}`);
   }
 
@@ -248,21 +270,26 @@ export default function LabSimulator({ lab, user, onBack }) {
   async function handleRun(overrideCode) {
     const src = typeof overrideCode === "string" ? overrideCode : code;
     if (isHtml) {
+      setShowWorkflow(true);
+      setShowTerminal(true);
+      setTermTab("TERMINAL");
       startWorkflowAnim();
       setPreviewDoc(src);
       setTimeout(() => {
         clearStepTimer();
         setPhase("success");
         setActiveStep(4);
-        setOutput({ ok: true, stdout: "HTML/CSS/JS rendered cleanly in live browser preview.", stderr: "", engine: "Browser Iframe", durationMs: 12 });
-        setTermTab("CONSOLE");
-      }, 420);
+        setOutput({ ok: true, stdout: "HTML/CSS/JS rendered cleanly in live preview.", stderr: "", engine: "Browser Iframe", durationMs: 10 });
+      }, 350);
       return;
     }
-    if (isDsa) {
+    if (isDsa && viewMode === "visual") {
       setVisConfig(syncDsaConfig(filename));
     }
     if (is8085) {
+      setShowWorkflow(true);
+      setShowTerminal(true);
+      setTermTab("TERMINAL");
       startWorkflowAnim();
       const result = runAll8085(src);
       setTimeout(() => {
@@ -271,13 +298,13 @@ export default function LabSimulator({ lab, user, onBack }) {
         setOutput({ ok: true, stdout: result.trace.join("\n"), stderr: "", engine: "Sim8085", durationMs: 8 });
         setPhase("success");
         setActiveStep(4);
-        setTermTab("CONSOLE");
-      }, 320);
+      }, 280);
       return;
     }
     setBusy(true);
     setOutput(null);
-    setTermTab("CONSOLE");
+    setShowTerminal(true);
+    setTermTab("TERMINAL");
     startWorkflowAnim();
     try {
       const res = await API.runCode({ language, code: src, stdin, filename });
@@ -285,13 +312,10 @@ export default function LabSimulator({ lab, user, onBack }) {
       setOutput(res);
       setActiveStep(4);
       setPhase(res.ok ? "success" : "error");
-      if (!res.ok) setTermTab("PROBLEMS");
     } catch (err) {
       clearStepTimer();
-      const errMsg = err.response?.data?.error || err.message;
-      setOutput({ ok: false, stdout: "", stderr: errMsg, engine: "API" });
+      setOutput({ ok: false, stdout: "", stderr: err.response?.data?.error || err.message, engine: "API" });
       setPhase("error");
-      setTermTab("PROBLEMS");
     } finally {
       setBusy(false);
     }
@@ -302,14 +326,15 @@ export default function LabSimulator({ lab, user, onBack }) {
     const next = step8085(sim85, lines);
     setSim85(next);
     setPhase("success");
+    setShowTerminal(true);
+    setTermTab("TERMINAL");
     setOutput({ ok: true, stdout: next.trace.join("\n"), stderr: "", engine: "Sim8085 (Step)" });
-    setTermTab("CONSOLE");
   }
 
   async function handleSubmitRecord() {
     const outSummary = is8085
       ? `A=${hex2(sim85.regs.A)}H B=${hex2(sim85.regs.B)}H C=${hex2(sim85.regs.C)}H Mem=${JSON.stringify(sim85.memory)}`
-      : isSql && output?.rows
+      : output?.rows
         ? `${output.rows.length} row(s) returned`
         : isHtml
           ? "HTML Live Preview verified"
@@ -331,51 +356,74 @@ export default function LabSimulator({ lab, user, onBack }) {
   const cmdString = (CMD_PREVIEW[language] || CMD_PREVIEW.python)(filename);
   const statusBarBg = phase === "error" ? "bg-rose-700" : phase === "success" ? "bg-emerald-700" : "bg-[#007acc]";
 
-  // Integrated VS Code Bottom Terminal Panel (shared across all labs)
-  const terminalPanel = (
-    <section className="h-44 shrink-0 flex flex-col bg-[#0b0f19] border-t border-[#262d42]">
-      {/* Exact Tab Strip from Video */}
-      <div className="px-3 bg-[#101522] border-b border-[#262d42] flex items-center justify-between gap-2 overflow-x-auto">
-        <div className="flex items-center gap-4 text-[11px] font-mono uppercase tracking-wider shrink-0">
-          {["PROBLEMS", "OUTPUT", "TERMINAL", "INPUT", "CONSOLE"].map((t) => (
-            <button
-              key={t}
-              onClick={() => setTermTab(t)}
-              className={`py-2 border-b-2 transition-colors ${
-                termTab === t ? "border-ice text-white font-bold" : "border-transparent text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              {t === "PROBLEMS" ? `PROBLEMS ${errCount > 0 ? `(${errCount})` : ""}` : t === "INPUT" ? "INPUT (STDIN)" : t}
-            </button>
-          ))}
+  // Single Unified VS Code Terminal (output renders directly inside TERMINAL!)
+  const terminalPanel = showTerminal && (
+    <section className={`${termTall ? "h-80" : "h-48"} shrink-0 flex flex-col bg-[#0b0f19] border-t border-[#262d42]`}>
+      <div className="px-3 bg-[#101522] border-b border-[#262d42] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-4 text-[11px] font-mono uppercase tracking-wider">
+          <button
+            onClick={() => setTermTab("TERMINAL")}
+            className={`py-2 border-b-2 ${termTab === "TERMINAL" ? "border-ice text-white font-bold" : "border-transparent text-slate-400 hover:text-slate-200"}`}
+          >
+            TERMINAL
+          </button>
+          <button
+            onClick={() => setTermTab("PROBLEMS")}
+            className={`py-2 border-b-2 ${termTab === "PROBLEMS" ? "border-ice text-white font-bold" : "border-transparent text-slate-400 hover:text-slate-200"}`}
+          >
+            PROBLEMS {errCount > 0 ? `(${errCount})` : ""}
+          </button>
+          <button
+            onClick={() => setTermTab("INPUT")}
+            className={`py-2 border-b-2 ${termTab === "INPUT" ? "border-ice text-white font-bold" : "border-transparent text-slate-400 hover:text-slate-200"}`}
+          >
+            INPUT (STDIN)
+          </button>
         </div>
-        {output?.engine && (
-          <span className="text-[10px] font-mono text-ice shrink-0">
-            {output.engine}{output.durationMs !== undefined ? ` · ${output.durationMs}ms` : ""}
-          </span>
-        )}
+
+        <div className="flex items-center gap-2 text-[11px] font-mono">
+          {output?.engine && (
+            <span className="hidden sm:inline text-ice">
+              {output.engine}{output.durationMs !== undefined ? ` · ${output.durationMs}ms` : ""}
+            </span>
+          )}
+          <button
+            onClick={() => setOutput(null)}
+            title="Clear terminal"
+            className="px-1.5 py-0.5 rounded text-slate-400 hover:text-white hover:bg-[#232a3e]"
+          >
+            Clear
+          </button>
+          <button
+            onClick={() => setTermTall((v) => !v)}
+            title="Toggle terminal height"
+            className="px-1.5 py-0.5 rounded text-slate-400 hover:text-white hover:bg-[#232a3e]"
+          >
+            {termTall ? "▼" : "▲"}
+          </button>
+          <button
+            onClick={() => setShowTerminal(false)}
+            title="Hide terminal (Ctrl+`)"
+            className="px-1.5 py-0.5 rounded text-slate-400 hover:text-white hover:bg-[#232a3e] text-sm leading-none"
+          >
+            ×
+          </button>
+        </div>
       </div>
 
-      {/* Terminal Body */}
       <div className="flex-1 overflow-auto p-3 font-mono text-xs">
         {termTab === "INPUT" ? (
-          <div className="h-full flex flex-col gap-1">
-            <div className="text-[10px] text-slate-400">Standard input passed to scanf() / input() / Scanner / cin:</div>
-            <textarea
-              value={stdin}
-              onChange={(e) => setStdin(e.target.value)}
-              placeholder="Type input values here..."
-              className="flex-1 w-full bg-[#141a29] border border-[#2d3650] rounded p-2 text-ice font-mono text-xs outline-none focus:border-ice resize-none"
-            />
-          </div>
+          <textarea
+            value={stdin}
+            onChange={(e) => setStdin(e.target.value)}
+            placeholder="Enter stdin values here (for scanf, input(), Scanner, cin)..."
+            className="w-full h-full bg-[#141a29] border border-[#2d3650] rounded p-2 text-ice font-mono text-xs outline-none focus:border-ice resize-none"
+          />
         ) : termTab === "PROBLEMS" ? (
           errCount === 0 ? (
-            <div className="text-emerald-400">No problems have been detected in {filename}. ✓</div>
+            <div className="text-emerald-400">No problems detected in {filename}. ✓</div>
           ) : (
-            <div className="space-y-1">
-              <div className="text-rose-400 font-bold">⊗ {filename} — Execution / Compile Error:</div>
-              <pre className="text-rose-300 whitespace-pre-wrap">{output?.stderr}</pre>
-            </div>
+            <pre className="text-rose-300 whitespace-pre-wrap">{output?.stderr}</pre>
           )
         ) : (
           <div className="space-y-2">
@@ -386,7 +434,7 @@ export default function LabSimulator({ lab, user, onBack }) {
             {busy ? (
               <div className="text-amber-300 animate-pulse">Running program...</div>
             ) : !output ? (
-              <div className="text-slate-500">(ready — click Run » to execute)</div>
+              <div className="text-slate-500">Type code and click ▶ Run to see output here.</div>
             ) : output.ok ? (
               <div className="flex items-start gap-2">
                 <pre className="text-emerald-300 text-sm font-bold whitespace-pre-wrap">{output.stdout || "(no output)"}</pre>
@@ -403,17 +451,16 @@ export default function LabSimulator({ lab, user, onBack }) {
 
   return (
     <div className="flex flex-col h-[calc(100vh-56px)] bg-[#0d111a] text-slate-200 overflow-hidden">
-      {/* Inline highlight styles for Monaco active execution line */}
       <style>{`
         .cvlab-line-ok { background: rgba(16, 185, 129, 0.18) !important; border-left: 3px solid #22c55e; }
         .cvlab-line-err { background: rgba(244, 63, 94, 0.2) !important; border-left: 3px solid #ef4444; }
         .cvlab-line-run { background: rgba(245, 158, 11, 0.18) !important; border-left: 3px solid #f59e0b; }
       `}</style>
 
-      {/* Top macOS / VS Code Window Title Bar */}
+      {/* Top VS Code Title Bar */}
       <div className="h-10 bg-[#141926] border-b border-[#262d42] px-3 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="hidden sm:flex items-center gap-1.5">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="hidden sm:flex items-center gap-1.5 mr-1">
             <span className="w-2.5 h-2.5 rounded-full bg-[#ff5f56]" />
             <span className="w-2.5 h-2.5 rounded-full bg-[#ffbd2e]" />
             <span className="w-2.5 h-2.5 rounded-full bg-[#27c93f]" />
@@ -427,11 +474,46 @@ export default function LabSimulator({ lab, user, onBack }) {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {toast && <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[11px] font-bold">{toast}</span>}
+          {toast && <span className="hidden lg:inline-block px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[11px] font-bold">{toast}</span>}
+
+          {/* Quick VS Code Layout Toggle Buttons */}
+          {viewMode !== "quiz" && (
+            <div className="hidden sm:inline-flex items-center gap-1 mr-1">
+              <button
+                onClick={() => setShowExplorer((v) => !v)}
+                title="Show / Hide Files (Ctrl+B)"
+                className={`px-2 py-1 rounded text-[11px] font-bold border ${showExplorer ? "bg-[#232a3e] border-ice text-ice" : "border-[#2a3248] text-slate-400 hover:text-white"}`}
+              >
+                Files
+              </button>
+              <button
+                onClick={() => setShowTerminal((v) => !v)}
+                title="Show / Hide Terminal (Ctrl+`)"
+                className={`px-2 py-1 rounded text-[11px] font-bold border ${showTerminal ? "bg-[#232a3e] border-ice text-ice" : "border-[#2a3248] text-slate-400 hover:text-white"}`}
+              >
+                Terminal
+              </button>
+              {!isDsa && viewMode === "code" && (
+                <button
+                  onClick={() => setShowWorkflow((v) => !v)}
+                  title="Show / Hide Workflow Panel"
+                  className={`px-2 py-1 rounded text-[11px] font-bold border ${showWorkflow ? "bg-[#232a3e] border-emerald-400 text-emerald-300" : "border-[#2a3248] text-slate-400 hover:text-white"}`}
+                >
+                  Workflow
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Mode Tabs */}
           <div className="inline-flex bg-[#1f2639] p-0.5 rounded-md text-[11px]">
-            <button onClick={() => setViewMode("code")} className={`px-2.5 py-0.5 rounded font-bold ${viewMode === "code" ? "bg-violet text-white" : "text-slate-300"}`}>IDE</button>
+            {isDsa && (
+              <button onClick={() => setViewMode("visual")} className={`px-2.5 py-0.5 rounded font-bold ${viewMode === "visual" ? "bg-ice text-heavy" : "text-slate-300"}`}>Animate</button>
+            )}
+            <button onClick={() => setViewMode("code")} className={`px-2.5 py-0.5 rounded font-bold ${viewMode === "code" ? "bg-violet text-white" : "text-slate-300"}`}>Editor</button>
             <button onClick={() => setViewMode("quiz")} className={`px-2.5 py-0.5 rounded font-bold ${viewMode === "quiz" ? "bg-violet text-white" : "text-slate-300"}`}>Quiz (20)</button>
           </div>
+
           {viewMode === "code" && (
             <>
               <button onClick={handleDownload} className="hidden md:inline-block px-2.5 py-1 rounded bg-[#232a3e] hover:bg-[#313b56] text-[11px] font-semibold">Download</button>
@@ -455,16 +537,21 @@ export default function LabSimulator({ lab, user, onBack }) {
         <div className="flex-1 flex min-h-0 overflow-hidden">
           {/* Far-Left VS Code Activity Rail */}
           <nav className="w-11 shrink-0 bg-[#101522] border-r border-[#262d42] flex flex-col items-center py-2.5 gap-2">
-            <button onClick={() => setShowExplorer((v) => !v)} title="Toggle Explorer" className={`w-8 h-8 rounded-lg grid place-items-center text-sm ${showExplorer ? "bg-[#232a3e] text-white border-l-2 border-ice" : "text-slate-400 hover:text-white"}`}>
+            <button onClick={() => setShowExplorer((v) => !v)} title="Show/Hide Files (Ctrl+B)" className={`w-8 h-8 rounded-lg grid place-items-center text-sm ${showExplorer ? "bg-[#232a3e] text-white border-l-2 border-ice" : "text-slate-400 hover:text-white"}`}>
               📁
             </button>
-            <button onClick={() => setShowWorkflow((v) => !v)} title="Toggle Workflow Panel" className={`w-8 h-8 rounded-lg grid place-items-center text-sm ${showWorkflow ? "bg-[#232a3e] text-emerald-300" : "text-slate-400 hover:text-white"}`}>
-              ⚡
+            <button onClick={() => setShowTerminal((v) => !v)} title="Show/Hide Terminal (Ctrl+`)" className={`w-8 h-8 rounded-lg grid place-items-center text-xs font-mono font-bold ${showTerminal ? "bg-[#232a3e] text-ice border-l-2 border-ice" : "text-slate-400 hover:text-white"}`}>
+              &gt;_
             </button>
+            {!isDsa && (
+              <button onClick={() => setShowWorkflow((v) => !v)} title="Show/Hide Workflow" className={`w-8 h-8 rounded-lg grid place-items-center text-sm ${showWorkflow ? "bg-[#232a3e] text-emerald-300" : "text-slate-400 hover:text-white"}`}>
+                ⚡
+              </button>
+            )}
             <button onClick={() => handleRun()} title="Run Program" className="w-8 h-8 rounded-lg grid place-items-center text-sm text-emerald-400 hover:bg-[#232a3e]">
               ▶
             </button>
-            <button onClick={() => setTermTab("INPUT")} title="Program Stdin" className="w-8 h-8 rounded-lg grid place-items-center text-sm text-slate-400 hover:text-white hover:bg-[#232a3e]">
+            <button onClick={() => { setShowTerminal(true); setTermTab("INPUT"); }} title="Program Stdin" className="w-8 h-8 rounded-lg grid place-items-center text-sm text-slate-400 hover:text-white hover:bg-[#232a3e]">
               ⌨
             </button>
             <button onClick={() => setViewMode("quiz")} title="Quiz (20 MCQs)" className="w-8 h-8 rounded-lg grid place-items-center text-sm text-lilac hover:bg-[#232a3e] mt-auto">
@@ -472,9 +559,9 @@ export default function LabSimulator({ lab, user, onBack }) {
             </button>
           </nav>
 
-          {/* Collapsible VS Code Explorer Sidebar */}
+          {/* Toggleable Files Explorer Sidebar */}
           {showExplorer && (
-            <aside className="w-52 shrink-0 bg-[#111624] border-r border-[#262d42] overflow-y-auto p-2.5 flex flex-col gap-3">
+            <aside className="w-56 shrink-0 bg-[#111624] border-r border-[#262d42] overflow-y-auto p-2.5 flex flex-col gap-3">
               <div>
                 <div className="flex items-center justify-between px-1 mb-1.5">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">My Files</span>
@@ -509,29 +596,17 @@ export default function LabSimulator({ lab, user, onBack }) {
             </aside>
           )}
 
-          {/* Main Workbench Stack */}
-          {isDsa ? (
-            /* DSA Lab: Animation Center | Editor Right | Integrated Terminal Bottom */
+          {/* Main Area */}
+          {isDsa && viewMode === "visual" ? (
+            /* DSA Animation View — FULL WIDTH (NO right-side code editor!) */
             <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
-              <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden">
-                <section className="lg:col-span-7 overflow-auto bg-freeze text-heavy border-b lg:border-b-0 lg:border-r border-[#262d42]">
-                  <DSAVisualizer initialMode={visConfig.mode} initialAlgo={visConfig.algo} autoPlay={visConfig.autoPlay} />
-                </section>
-                <section className="lg:col-span-5 flex flex-col min-h-[260px] bg-[#0f1320]">
-                  <div className="h-8 bg-[#141926] border-b border-[#262d42] flex items-center px-3 text-xs font-mono text-amber-300 justify-between">
-                    <span>{language.toUpperCase()} · {filename}</span>
-                    <span className="text-slate-500 text-[10px]">{lab.id} &gt; {filename}</span>
-                  </div>
-                  <div className="flex-1 min-h-0">
-                    <Editor height="100%" language={MONACO_MAP[language] || "plaintext"} theme="vs-dark" value={code} onChange={(v) => setCode(v ?? "")} onMount={handleEditorMount} options={{ fontSize: 13.5, minimap: { enabled: false }, wordWrap: "on", automaticLayout: true, scrollBeyondLastLine: false }} />
-                  </div>
-                </section>
+              <div className="flex-1 overflow-auto bg-freeze text-heavy">
+                <DSAVisualizer initialMode={visConfig.mode} initialAlgo={visConfig.algo} autoPlay={visConfig.autoPlay} />
               </div>
               {terminalPanel}
             </div>
           ) : (
-            /* Video-Style Vertical IDE Stack for All Other 11 Labs:
-               Tab Bar + Breadcrumb -> Monaco Editor -> Glowing 2-Box WorkflowPanel -> Integrated Terminal */
+            /* Full-Size VS Code Editor Stack (Editor fills all available space!) */
             <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
               {/* Editor Tab Bar & Breadcrumb */}
               <div className="bg-[#141926] border-b border-[#262d42] px-3 flex items-center justify-between h-8 shrink-0">
@@ -546,8 +621,8 @@ export default function LabSimulator({ lab, user, onBack }) {
                 </span>
               </div>
 
-              {/* Code Editor (Top) */}
-              <section className={`${showWorkflow ? "flex-[1.15]" : "flex-1"} min-h-[160px] bg-[#0f1320]`}>
+              {/* BIG Monaco Editor */}
+              <section className="flex-1 min-h-[240px] bg-[#0f1320]">
                 <Editor
                   height="100%"
                   language={MONACO_MAP[language] || "plaintext"}
@@ -555,13 +630,13 @@ export default function LabSimulator({ lab, user, onBack }) {
                   value={code}
                   onChange={(v) => setCode(v ?? "")}
                   onMount={handleEditorMount}
-                  options={{ fontSize: 14, minimap: { enabled: false }, wordWrap: "on", automaticLayout: true, scrollBeyondLastLine: false, padding: { top: 8 } }}
+                  options={{ fontSize: 15, minimap: { enabled: false }, wordWrap: "on", automaticLayout: true, scrollBeyondLastLine: false, padding: { top: 10 } }}
                 />
               </section>
 
-              {/* Glowing 2-Box Workflow Visualizer (Middle — signature of the video!) */}
-              {showWorkflow && (
-                <section className={`${isHtml || isSql ? "flex-[1.1]" : "h-56 shrink-0"} border-t border-[#262d42] min-h-[180px]`}>
+              {/* Optional Toggleable Workflow / Preview / SQL / 8085 Panel */}
+              {!isDsa && showWorkflow && (
+                <section className="h-60 shrink-0 border-t border-[#262d42]">
                   <WorkflowPanel
                     language={language}
                     code={code}
@@ -579,7 +654,7 @@ export default function LabSimulator({ lab, user, onBack }) {
                 </section>
               )}
 
-              {/* Bottom Integrated VS Code Terminal */}
+              {/* Toggleable Unified Terminal (includes Output!) */}
               {terminalPanel}
             </div>
           )}
@@ -590,9 +665,9 @@ export default function LabSimulator({ lab, user, onBack }) {
       <footer className={`h-6 ${statusBarBg} text-white px-3 text-[11px] font-mono flex items-center justify-between shrink-0 transition-colors`}>
         <div className="flex items-center gap-3">
           <span>⑂ main</span>
-          <span>⊗ {errCount}</span>
-          <span>△ 0</span>
-          {output?.engine && <span className="hidden sm:inline">{output.engine}</span>}
+          <button onClick={() => { setShowTerminal(true); setTermTab("PROBLEMS"); }} className="hover:underline">⊗ {errCount}</button>
+          <button onClick={() => setShowExplorer((v) => !v)} className="hidden sm:inline hover:underline">{showExplorer ? "Hide Files" : "Show Files"}</button>
+          <button onClick={() => setShowTerminal((v) => !v)} className="hidden sm:inline hover:underline">{showTerminal ? "Hide Terminal" : "Show Terminal"}</button>
         </div>
         <div className="flex items-center gap-3">
           <span>Ln {cursorPos.ln}, Col {cursorPos.col}</span>

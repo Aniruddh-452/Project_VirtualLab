@@ -229,37 +229,28 @@ export default function DSAVisualizer({ initialMode = "sort", initialAlgo = "bub
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 p-4">
-              <div className="h-64 flex items-end justify-center gap-1.5 px-2 pb-2 bg-freeze rounded-lg border border-slate-200">
-                {frame.arr.map((val, idx) => {
-                  const bg = frame.swapping.includes(idx) ? "#ef4444" : frame.comparing.includes(idx) ? "#f59e0b" : frame.pivot === idx ? "#494D5F" : frame.sorted.includes(idx) ? "#16a34a" : "#8458B3";
-                  return (
-                    <div key={idx} className="flex-1 max-w-8 rounded-t flex items-start justify-center text-[10px] font-bold text-white transition-all duration-75" style={{ height: `${Math.max(12, (val / maxV) * 92)}%`, background: bg }}>
-                      {frame.arr.length <= 18 && <span className="mt-1">{val}</span>}
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="flex flex-wrap gap-3 text-[11px] text-slate-600 mt-3">
-                <span><b className="inline-block w-2.5 h-2.5 rounded-sm bg-violet mr-1" />Unsorted</span>
-                <span><b className="inline-block w-2.5 h-2.5 rounded-sm bg-amber-500 mr-1" />Comparing</span>
-                <span><b className="inline-block w-2.5 h-2.5 rounded-sm bg-red-500 mr-1" />Swapping</span>
-                <span><b className="inline-block w-2.5 h-2.5 rounded-sm bg-heavy mr-1" />Pivot/Min</span>
-                <span><b className="inline-block w-2.5 h-2.5 rounded-sm bg-green-600 mr-1" />Sorted</span>
-              </div>
-              <div className="grid grid-cols-3 gap-2 mt-3 text-center">
-                <div className="bg-freeze rounded-lg p-2"><div className="text-[10px] font-bold text-slate-500">COMPARISONS</div><div className="font-mono font-extrabold text-heavy">{frame.cmp}</div></div>
-                <div className="bg-freeze rounded-lg p-2"><div className="text-[10px] font-bold text-slate-500">SWAPS</div><div className="font-mono font-extrabold text-heavy">{frame.swp}</div></div>
-                <div className="bg-freeze rounded-lg p-2"><div className="text-[10px] font-bold text-slate-500">STEP</div><div className="font-mono font-extrabold text-heavy">{stepIdx} / {steps.length - 1}</div></div>
-              </div>
+          <div className="bg-white rounded-xl border border-slate-200 p-4">
+            <div className="h-80 flex items-end justify-center gap-1.5 px-3 pb-2 bg-freeze rounded-lg border border-slate-200">
+              {frame.arr.map((val, idx) => {
+                const bg = frame.swapping.includes(idx) ? "#ef4444" : frame.comparing.includes(idx) ? "#f59e0b" : frame.pivot === idx ? "#494D5F" : frame.sorted.includes(idx) ? "#16a34a" : "#8458B3";
+                return (
+                  <div key={idx} className="flex-1 max-w-10 rounded-t flex items-start justify-center text-[11px] font-bold text-white transition-all duration-75" style={{ height: `${Math.max(12, (val / maxV) * 92)}%`, background: bg }}>
+                    {frame.arr.length <= 22 && <span className="mt-1">{val}</span>}
+                  </div>
+                );
+              })}
             </div>
-
-            <div className="bg-[#232533] text-slate-300 rounded-xl p-4 font-mono text-xs space-y-1">
-              <div className="text-ice font-bold uppercase mb-2 text-[11px]">Pseudocode Trace</div>
-              {PSEUDO[algo].map((line, i) => (
-                <div key={i} className={`px-2 py-1 rounded whitespace-pre ${frame.line === i ? "bg-violet text-white font-bold" : ""}`}>{line}</div>
-              ))}
+            <div className="flex flex-wrap gap-4 text-xs text-slate-600 mt-3 justify-center">
+              <span><b className="inline-block w-2.5 h-2.5 rounded-sm bg-violet mr-1" />Unsorted</span>
+              <span><b className="inline-block w-2.5 h-2.5 rounded-sm bg-amber-500 mr-1" />Comparing</span>
+              <span><b className="inline-block w-2.5 h-2.5 rounded-sm bg-red-500 mr-1" />Swapping</span>
+              <span><b className="inline-block w-2.5 h-2.5 rounded-sm bg-heavy mr-1" />Pivot/Min</span>
+              <span><b className="inline-block w-2.5 h-2.5 rounded-sm bg-green-600 mr-1" />Sorted</span>
+            </div>
+            <div className="grid grid-cols-3 gap-3 mt-3 text-center">
+              <div className="bg-freeze rounded-lg p-2.5"><div className="text-[10px] font-bold text-slate-500">COMPARISONS</div><div className="font-mono text-lg font-extrabold text-heavy">{frame.cmp}</div></div>
+              <div className="bg-freeze rounded-lg p-2.5"><div className="text-[10px] font-bold text-slate-500">SWAPS</div><div className="font-mono text-lg font-extrabold text-heavy">{frame.swp}</div></div>
+              <div className="bg-freeze rounded-lg p-2.5"><div className="text-[10px] font-bold text-slate-500">STEP</div><div className="font-mono text-lg font-extrabold text-heavy">{stepIdx} / {steps.length - 1}</div></div>
             </div>
           </div>
         </>
