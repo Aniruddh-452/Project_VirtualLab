@@ -1,24 +1,40 @@
 // client/src/components/LabSimulator.jsx
-// Interactive W3Schools-style Lab Simulator for all 10 CS labs:
-// - 10 Basic Programs + Student Custom Files (+ New File, Save, Delete, Download)
-// - Right-pane Simulator adapts automatically:
-//   * HTML/Web      -> Live iframe preview
-//   * SQL           -> Real SQLite table viewer
-//   * 8085 Assembly -> Registers (A..L), Flags (Z,S,P,CY), Memory & Step/Run
-//   * Linux Bash    -> Styled dark terminal console
-//   * Other langs   -> Stdin + Output console
+// Full VS Code-style Interactive Lab Workbench (modeled after the analyzed workflow video):
+// - Top macOS/VS Code Title Bar with Run / Save / Submit / Download / Quiz (20)
+// - Far-Left Activity Bar (Explorer, Workflow, Run, Quiz)
+// - Collapsible Explorer Sidebar (My Files + 10 Basic Programs)
+// - Editor with Breadcrumb, Tab Bar & Active Execution Line Highlight
+// - Glowing 2-Box WorkflowPanel (Memory + Execution Pipeline / HTML Preview / SQL Table / 8085)
+// - Integrated Bottom Terminal (PROBLEMS | OUTPUT | TERMINAL | INPUT | CONSOLE)
+// - Bottom VS Code Status Bar (branch, errors, warnings, engine, Ln/Col, language)
+// * DSA Lab preserves: Files (Left) | Animation (Center) | Editor (Right) | Terminal (Bottom)
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
 import { API } from "../api";
 import { createInitial8085, hex2, parse8085Program, runAll8085, step8085 } from "../utils/sim8085";
 import DSAVisualizer from "./DSAVisualizer";
 import QuizPanel from "./QuizPanel";
+import WorkflowPanel from "./WorkflowPanel";
 
 const MONACO_MAP = {
   c: "c", cpp: "cpp", java: "java", python: "python",
   javascript: "javascript", php: "php", r: "r", sql: "sql",
   bash: "shell", html: "html", asm8085: "plaintext"
+};
+
+const CMD_PREVIEW = {
+  c: (f) => `gcc ${f} -o a.out && ./a.out`,
+  cpp: (f) => `g++ ${f} -o a.out && ./a.out`,
+  java: (f) => `javac ${f} && java Main`,
+  python: (f) => `python ${f}`,
+  javascript: (f) => `node ${f}`,
+  php: (f) => `php ${f}`,
+  r: (f) => `Rscript ${f}`,
+  bash: (f) => `bash ${f}`,
+  sql: (f) => `sqlite3 lab.db < ${f}`,
+  html: (f) => `live-server --open=${f}`,
+  asm8085: (f) => `sim8085 run ${f}`
 };
 
 function guessLangFromFile(name, fallback) {
@@ -28,6 +44,36 @@ function guessLangFromFile(name, fallback) {
     php: "php", r: "r", sql: "sql", sh: "bash", html: "html", asm: "asm8085"
   };
   return map[ext] || fallback || "python";
+}
+
+function findActiveLine(code, language, isErr, stderrText) {
+  const lines = String(code || "").split(/\r?\n/);
+  if (isErr && stderrText) {
+    const m = stderrText.match(/line\s+(\d+)|:(\d+):/i);
+    if (m) {
+      const ln = parseInt(m[1] || m[2], 10);
+      if (ln >= 1 && ln <= lines.length) return ln;
+    }
+  }
+  const patterns = {
+    c: /printf|scanf|return/,
+    cpp: /cout|cin|return/,
+    java: /System\.out|println/,
+    python: /print\(/,
+    javascript: /console\.log/,
+    php: /echo\s/,
+    r: /cat\(|print\(/,
+    bash: /echo\s/,
+    sql: /SELECT|INSERT|UPDATE|DELETE/i,
+    html: /<body|<h1|<button|<script/i,
+    asm8085: /ADD|SUB|STA|HLT/i
+  };
+  const pat = patterns[language];
+  if (pat) {
+    const idx = lines.findIndex((l) => pat.test(l));
+    if (idx !== -1) return idx + 1;
+  }
+  return Math.max(1, Math.min(3, lines.length));
 }
 
 export default function LabSimulator({ lab, user, onBack }) {
@@ -42,17 +88,45 @@ export default function LabSimulator({ lab, user, onBack }) {
   const [output, setOutput] = useState(null);
   const [sim85, setSim85] = useState(createInitial8085());
   const [busy, setBusy] = useState(false);
+  const [phase, setPhase] = useState("idle"); // idle | running | success | error
+  const [activeStep, setActiveStep] = useState(0);
+  const [termTab, setTermTab] = useState("CONSOLE"); // PROBLEMS | OUTPUT | TERMINAL | INPUT | CONSOLE
+  const [showExplorer, setShowExplorer] = useState(true);
+  const [showWorkflow, setShowWorkflow] = useState(true);
+  const [cursorPos, setCursorPos] = useState({ ln: 1, col: 1 });
   const [toast, setToast] = useState("");
   const [newFileName, setNewFileName] = useState("");
   const [showNewFile, setShowNewFile] = useState(false);
   const [viewMode, setViewMode] = useState("code"); // code | visual | quiz
   const [visConfig, setVisConfig] = useState({ mode: "sort", algo: "bubble", autoPlay: false });
 
+  const editorRef = useRef(null);
+  const monacoRef = useRef(null);
+  const decoRef = useRef([]);
+  const stepTimerRef = useRef(null);
+
   const isHtml = language === "html";
   const isSql = language === "sql";
   const is8085 = language === "asm8085";
-  const isBash = language === "bash";
   const isDsa = lab.mode === "dsa";
+
+  function notify(msg) {
+    setToast(msg);
+    setTimeout(() => setToast(""), 2600);
+  }
+
+  function clearStepTimer() {
+    if (stepTimerRef.current) { clearInterval(stepTimerRef.current); stepTimerRef.current = null; }
+  }
+
+  function startWorkflowAnim() {
+    clearStepTimer();
+    setPhase("running");
+    setActiveStep(0);
+    stepTimerRef.current = setInterval(() => {
+      setActiveStep((s) => (s < 3 ? s + 1 : 3));
+    }, 180);
+  }
 
   function syncDsaConfig(fname) {
     const f = String(fname || "").toLowerCase();
@@ -65,13 +139,26 @@ export default function LabSimulator({ lab, user, onBack }) {
     return { mode: "sort", algo: "bubble", autoPlay: true };
   }
 
-  function notify(msg) {
-    setToast(msg);
-    setTimeout(() => setToast(""), 2800);
-  }
+  // Highlight active execution line inside Monaco just like the video!
+  useEffect(() => {
+    const ed = editorRef.current;
+    const mon = monacoRef.current;
+    if (!ed || !mon) return;
+    if (phase === "idle") {
+      decoRef.current = ed.deltaDecorations(decoRef.current, []);
+      return;
+    }
+    const ln = findActiveLine(code, language, phase === "error", output?.stderr || "");
+    const cls = phase === "success" ? "cvlab-line-ok" : phase === "error" ? "cvlab-line-err" : "cvlab-line-run";
+    decoRef.current = ed.deltaDecorations(decoRef.current, [
+      { range: new mon.Range(ln, 1, ln, 1), options: { isWholeLine: true, className: cls } }
+    ]);
+  }, [phase, output, language, code]);
 
   useEffect(() => {
     let cancel = false;
+    clearStepTimer();
+    setPhase("idle");
     API.getLabPrograms(lab.id).then((data) => {
       if (cancel) return;
       setPrograms(data.programs || []);
@@ -87,11 +174,13 @@ export default function LabSimulator({ lab, user, onBack }) {
       }
       setOutput(null);
       setSim85(createInitial8085());
+      setViewMode("code");
     });
-    return () => { cancel = true; };
+    return () => { cancel = true; clearStepTimer(); };
   }, [lab.id]);
 
   function loadProgram(p) {
+    clearStepTimer();
     setActiveKey(`prog:${p.id}`);
     setFilename(p.filename);
     setLanguage(p.language);
@@ -99,16 +188,19 @@ export default function LabSimulator({ lab, user, onBack }) {
     setStdin(p.sample_stdin || "");
     setPreviewDoc(p.starter_code);
     setOutput(null);
+    setPhase("idle");
     setSim85(createInitial8085());
   }
 
   function loadCustomFile(f) {
+    clearStepTimer();
     setActiveKey(`file:${f.id}`);
     setFilename(f.filename);
     setLanguage(f.language);
     setCode(f.code);
     setPreviewDoc(f.code);
     setOutput(null);
+    setPhase("idle");
     setSim85(createInitial8085());
   }
 
@@ -127,6 +219,7 @@ export default function LabSimulator({ lab, user, onBack }) {
     setCode(starter);
     setNewFileName("");
     setShowNewFile(false);
+    setPhase("idle");
     notify(`Created ${res.filename}`);
   }
 
@@ -152,28 +245,53 @@ export default function LabSimulator({ lab, user, onBack }) {
     URL.revokeObjectURL(url);
   }
 
-  async function handleRun() {
+  async function handleRun(overrideCode) {
+    const src = typeof overrideCode === "string" ? overrideCode : code;
     if (isHtml) {
-      setPreviewDoc(code);
-      notify("Live preview updated");
+      startWorkflowAnim();
+      setPreviewDoc(src);
+      setTimeout(() => {
+        clearStepTimer();
+        setPhase("success");
+        setActiveStep(4);
+        setOutput({ ok: true, stdout: "HTML/CSS/JS rendered cleanly in live browser preview.", stderr: "", engine: "Browser Iframe", durationMs: 12 });
+        setTermTab("CONSOLE");
+      }, 420);
       return;
     }
     if (isDsa) {
       setVisConfig(syncDsaConfig(filename));
     }
     if (is8085) {
-      const result = runAll8085(code);
-      setSim85(result);
-      setOutput({ ok: true, stdout: result.trace.join("\n"), stderr: "" });
+      startWorkflowAnim();
+      const result = runAll8085(src);
+      setTimeout(() => {
+        clearStepTimer();
+        setSim85(result);
+        setOutput({ ok: true, stdout: result.trace.join("\n"), stderr: "", engine: "Sim8085", durationMs: 8 });
+        setPhase("success");
+        setActiveStep(4);
+        setTermTab("CONSOLE");
+      }, 320);
       return;
     }
     setBusy(true);
     setOutput(null);
+    setTermTab("CONSOLE");
+    startWorkflowAnim();
     try {
-      const res = await API.runCode({ language, code, stdin, filename });
+      const res = await API.runCode({ language, code: src, stdin, filename });
+      clearStepTimer();
       setOutput(res);
+      setActiveStep(4);
+      setPhase(res.ok ? "success" : "error");
+      if (!res.ok) setTermTab("PROBLEMS");
     } catch (err) {
-      setOutput({ ok: false, stdout: "", stderr: err.response?.data?.error || err.message });
+      clearStepTimer();
+      const errMsg = err.response?.data?.error || err.message;
+      setOutput({ ok: false, stdout: "", stderr: errMsg, engine: "API" });
+      setPhase("error");
+      setTermTab("PROBLEMS");
     } finally {
       setBusy(false);
     }
@@ -183,7 +301,9 @@ export default function LabSimulator({ lab, user, onBack }) {
     const lines = parse8085Program(code);
     const next = step8085(sim85, lines);
     setSim85(next);
-    setOutput({ ok: true, stdout: next.trace.join("\n"), stderr: "" });
+    setPhase("success");
+    setOutput({ ok: true, stdout: next.trace.join("\n"), stderr: "", engine: "Sim8085 (Step)" });
+    setTermTab("CONSOLE");
   }
 
   async function handleSubmitRecord() {
@@ -195,58 +315,132 @@ export default function LabSimulator({ lab, user, onBack }) {
           ? "HTML Live Preview verified"
           : (output?.stdout || output?.stderr || "Submitted");
 
-    const res = await API.submitRecord({
-      labId: lab.id,
-      filename,
-      language,
-      code,
-      outputText: outSummary
-    });
+    const res = await API.submitRecord({ labId: lab.id, filename, language, code, outputText: outSummary });
     notify(res.message || "Record submitted to Staff!");
   }
 
+  function handleEditorMount(editor, monaco) {
+    editorRef.current = editor;
+    monacoRef.current = monaco;
+    editor.onDidChangeCursorPosition((e) => {
+      setCursorPos({ ln: e.position.lineNumber, col: e.position.column });
+    });
+  }
+
+  const errCount = phase === "error" ? 1 : 0;
+  const cmdString = (CMD_PREVIEW[language] || CMD_PREVIEW.python)(filename);
+  const statusBarBg = phase === "error" ? "bg-rose-700" : phase === "success" ? "bg-emerald-700" : "bg-[#007acc]";
+
+  // Integrated VS Code Bottom Terminal Panel (shared across all labs)
+  const terminalPanel = (
+    <section className="h-44 shrink-0 flex flex-col bg-[#0b0f19] border-t border-[#262d42]">
+      {/* Exact Tab Strip from Video */}
+      <div className="px-3 bg-[#101522] border-b border-[#262d42] flex items-center justify-between gap-2 overflow-x-auto">
+        <div className="flex items-center gap-4 text-[11px] font-mono uppercase tracking-wider shrink-0">
+          {["PROBLEMS", "OUTPUT", "TERMINAL", "INPUT", "CONSOLE"].map((t) => (
+            <button
+              key={t}
+              onClick={() => setTermTab(t)}
+              className={`py-2 border-b-2 transition-colors ${
+                termTab === t ? "border-ice text-white font-bold" : "border-transparent text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              {t === "PROBLEMS" ? `PROBLEMS ${errCount > 0 ? `(${errCount})` : ""}` : t === "INPUT" ? "INPUT (STDIN)" : t}
+            </button>
+          ))}
+        </div>
+        {output?.engine && (
+          <span className="text-[10px] font-mono text-ice shrink-0">
+            {output.engine}{output.durationMs !== undefined ? ` · ${output.durationMs}ms` : ""}
+          </span>
+        )}
+      </div>
+
+      {/* Terminal Body */}
+      <div className="flex-1 overflow-auto p-3 font-mono text-xs">
+        {termTab === "INPUT" ? (
+          <div className="h-full flex flex-col gap-1">
+            <div className="text-[10px] text-slate-400">Standard input passed to scanf() / input() / Scanner / cin:</div>
+            <textarea
+              value={stdin}
+              onChange={(e) => setStdin(e.target.value)}
+              placeholder="Type input values here..."
+              className="flex-1 w-full bg-[#141a29] border border-[#2d3650] rounded p-2 text-ice font-mono text-xs outline-none focus:border-ice resize-none"
+            />
+          </div>
+        ) : termTab === "PROBLEMS" ? (
+          errCount === 0 ? (
+            <div className="text-emerald-400">No problems have been detected in {filename}. ✓</div>
+          ) : (
+            <div className="space-y-1">
+              <div className="text-rose-400 font-bold">⊗ {filename} — Execution / Compile Error:</div>
+              <pre className="text-rose-300 whitespace-pre-wrap">{output?.stderr}</pre>
+            </div>
+          )
+        ) : (
+          <div className="space-y-2">
+            <div className="text-slate-300">
+              <span className="text-sky-400">PS R:\CampusVLab\{lab.id}&gt;</span>{" "}
+              <span className="text-amber-300">{cmdString}</span>
+            </div>
+            {busy ? (
+              <div className="text-amber-300 animate-pulse">Running program...</div>
+            ) : !output ? (
+              <div className="text-slate-500">(ready — click Run » to execute)</div>
+            ) : output.ok ? (
+              <div className="flex items-start gap-2">
+                <pre className="text-emerald-300 text-sm font-bold whitespace-pre-wrap">{output.stdout || "(no output)"}</pre>
+                <span className="inline-grid place-items-center w-5 h-5 rounded bg-emerald-400 text-[#071a12] font-black text-xs shrink-0 mt-0.5">✓</span>
+              </div>
+            ) : (
+              <pre className="text-rose-400 text-sm font-semibold whitespace-pre-wrap">{output.stderr || output.stdout || "Error executing code."}</pre>
+            )}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+
   return (
-    <div className="flex flex-col h-[calc(100vh-56px)] bg-freeze">
-      {/* Simulator Top Bar */}
-      <div className="bg-heavy text-white px-4 py-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-3">
-          <button onClick={onBack} className="px-2.5 py-1 rounded bg-white/15 hover:bg-white/25 text-xs font-bold">
+    <div className="flex flex-col h-[calc(100vh-56px)] bg-[#0d111a] text-slate-200 overflow-hidden">
+      {/* Inline highlight styles for Monaco active execution line */}
+      <style>{`
+        .cvlab-line-ok { background: rgba(16, 185, 129, 0.18) !important; border-left: 3px solid #22c55e; }
+        .cvlab-line-err { background: rgba(244, 63, 94, 0.2) !important; border-left: 3px solid #ef4444; }
+        .cvlab-line-run { background: rgba(245, 158, 11, 0.18) !important; border-left: 3px solid #f59e0b; }
+      `}</style>
+
+      {/* Top macOS / VS Code Window Title Bar */}
+      <div className="h-10 bg-[#141926] border-b border-[#262d42] px-3 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="hidden sm:flex items-center gap-1.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-[#ff5f56]" />
+            <span className="w-2.5 h-2.5 rounded-full bg-[#ffbd2e]" />
+            <span className="w-2.5 h-2.5 rounded-full bg-[#27c93f]" />
+          </div>
+          <button onClick={onBack} className="px-2 py-0.5 rounded bg-[#232a3e] hover:bg-[#313b56] text-[11px] font-bold text-slate-200 shrink-0">
             ← Labs
           </button>
-          <div>
-            <div className="text-sm font-extrabold">{lab.title}</div>
-            <div className="text-[11px] text-ice">{lab.degree} · {lab.semester}</div>
-          </div>
+          <span className="text-xs font-mono text-slate-300 truncate">
+            {filename} — <strong className="text-white">{lab.title}</strong>
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex bg-white/15 p-0.5 rounded-full text-xs">
-            <button onClick={() => setViewMode("code")} className={`px-3 py-1 rounded-full font-bold ${viewMode === "code" ? "bg-white text-heavy" : "text-white"}`}>Code</button>
-            {isDsa && (
-              <button onClick={() => setViewMode("visual")} className={`px-3 py-1 rounded-full font-bold ${viewMode === "visual" ? "bg-ice text-heavy" : "text-white"}`}>Animator</button>
-            )}
-            <button onClick={() => setViewMode("quiz")} className={`px-3 py-1 rounded-full font-bold ${viewMode === "quiz" ? "bg-lilac text-heavy" : "text-white"}`}>Quiz (20)</button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          {toast && <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[11px] font-bold">{toast}</span>}
+          <div className="inline-flex bg-[#1f2639] p-0.5 rounded-md text-[11px]">
+            <button onClick={() => setViewMode("code")} className={`px-2.5 py-0.5 rounded font-bold ${viewMode === "code" ? "bg-violet text-white" : "text-slate-300"}`}>IDE</button>
+            <button onClick={() => setViewMode("quiz")} className={`px-2.5 py-0.5 rounded font-bold ${viewMode === "quiz" ? "bg-violet text-white" : "text-slate-300"}`}>Quiz (20)</button>
           </div>
-          {toast && <span className="px-2.5 py-1 rounded-full bg-ice text-heavy text-xs font-bold">{toast}</span>}
           {viewMode === "code" && (
             <>
-              <button onClick={handleDownload} className="px-3 py-1 rounded-full bg-white/15 hover:bg-white/25 text-xs font-semibold">
-                Download
-              </button>
-              <button onClick={handleSaveFile} className="px-3 py-1 rounded-full bg-lilac text-heavy text-xs font-bold">
-                Save File
-              </button>
+              <button onClick={handleDownload} className="hidden md:inline-block px-2.5 py-1 rounded bg-[#232a3e] hover:bg-[#313b56] text-[11px] font-semibold">Download</button>
+              <button onClick={handleSaveFile} className="px-2.5 py-1 rounded bg-lilac text-heavy text-[11px] font-bold">Save</button>
               {user?.role === "student" && (
-                <button onClick={handleSubmitRecord} className="px-3.5 py-1 rounded-full bg-emerald-500 text-white text-xs font-bold hover:bg-emerald-600">
-                  Submit Record
-                </button>
+                <button onClick={handleSubmitRecord} className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-600 text-black text-[11px] font-extrabold">Submit</button>
               )}
-              <button
-                onClick={handleRun}
-                disabled={busy}
-                className="px-4 py-1 rounded-full bg-violet text-white text-xs font-bold hover:opacity-90 disabled:opacity-50"
-              >
-                {busy ? "Running..." : isHtml ? "Preview »" : is8085 ? "Run 8085 »" : "Run »"}
+              <button onClick={() => handleRun()} disabled={busy} className="px-3.5 py-1 rounded bg-violet hover:opacity-90 text-white text-[11px] font-extrabold disabled:opacity-50">
+                {busy ? "Running..." : isHtml ? "Preview »" : "▶ Run"}
               </button>
             </>
           )}
@@ -254,299 +448,158 @@ export default function LabSimulator({ lab, user, onBack }) {
       </div>
 
       {viewMode === "quiz" ? (
-        <div className="flex-1 overflow-auto bg-freeze">
+        <div className="flex-1 overflow-auto bg-freeze text-heavy">
           <QuizPanel lab={lab} />
         </div>
-      ) : viewMode === "visual" && isDsa ? (
-        <div className="flex-1 overflow-auto bg-freeze">
-          <DSAVisualizer initialMode={visConfig.mode} initialAlgo={visConfig.algo} autoPlay={visConfig.autoPlay} />
-        </div>
       ) : (
-      /* Main 3-Pane Simulator: Files | Monaco Editor | Interactive Output/Simulator */
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden">
-        {/* Sidebar: 10 Basic Programs + Custom Files */}
-        <aside className="lg:col-span-2 bg-white border-r border-slate-300 overflow-y-auto p-2.5 flex flex-col gap-3">
-          <div>
-            <div className="flex items-center justify-between px-1 mb-1.5">
-              <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500">My Files</span>
-              <button
-                onClick={() => setShowNewFile((v) => !v)}
-                className="text-[11px] font-bold px-2 py-0.5 rounded bg-violet text-white"
-              >
-                + New
-              </button>
-            </div>
+        <div className="flex-1 flex min-h-0 overflow-hidden">
+          {/* Far-Left VS Code Activity Rail */}
+          <nav className="w-11 shrink-0 bg-[#101522] border-r border-[#262d42] flex flex-col items-center py-2.5 gap-2">
+            <button onClick={() => setShowExplorer((v) => !v)} title="Toggle Explorer" className={`w-8 h-8 rounded-lg grid place-items-center text-sm ${showExplorer ? "bg-[#232a3e] text-white border-l-2 border-ice" : "text-slate-400 hover:text-white"}`}>
+              📁
+            </button>
+            <button onClick={() => setShowWorkflow((v) => !v)} title="Toggle Workflow Panel" className={`w-8 h-8 rounded-lg grid place-items-center text-sm ${showWorkflow ? "bg-[#232a3e] text-emerald-300" : "text-slate-400 hover:text-white"}`}>
+              ⚡
+            </button>
+            <button onClick={() => handleRun()} title="Run Program" className="w-8 h-8 rounded-lg grid place-items-center text-sm text-emerald-400 hover:bg-[#232a3e]">
+              ▶
+            </button>
+            <button onClick={() => setTermTab("INPUT")} title="Program Stdin" className="w-8 h-8 rounded-lg grid place-items-center text-sm text-slate-400 hover:text-white hover:bg-[#232a3e]">
+              ⌨
+            </button>
+            <button onClick={() => setViewMode("quiz")} title="Quiz (20 MCQs)" className="w-8 h-8 rounded-lg grid place-items-center text-sm text-lilac hover:bg-[#232a3e] mt-auto">
+              ?
+            </button>
+          </nav>
 
-            {showNewFile && (
-              <form onSubmit={handleCreateFile} className="mb-2 flex gap-1">
-                <input
-                  value={newFileName}
-                  onChange={(e) => setNewFileName(e.target.value)}
-                  placeholder="my_prog.py"
-                  className="flex-1 min-w-0 border border-slate-300 rounded px-2 py-1 text-xs font-mono"
-                />
-                <button type="submit" className="px-2 py-1 rounded bg-heavy text-white text-xs font-bold">Add</button>
-              </form>
-            )}
-
-            {customFiles.length === 0 ? (
-              <p className="text-[11px] text-slate-400 px-1">Click + New to code your own file.</p>
-            ) : (
-              customFiles.map((f) => (
-                <div
-                  key={f.id}
-                  onClick={() => loadCustomFile(f)}
-                  className={`flex items-center justify-between px-2 py-1.5 rounded text-xs font-mono cursor-pointer mb-0.5 ${
-                    activeKey === `file:${f.id}` ? "bg-violet text-white font-bold" : "hover:bg-freeze text-heavy"
-                  }`}
-                >
-                  <span className="truncate">{f.filename}</span>
-                  <button
-                    onClick={(e) => { e.stopPropagation(); handleDeleteFile(f.id); }}
-                    className="opacity-70 hover:opacity-100 ml-1"
-                    title="Delete"
-                  >
-                    ×
-                  </button>
+          {/* Collapsible VS Code Explorer Sidebar */}
+          {showExplorer && (
+            <aside className="w-52 shrink-0 bg-[#111624] border-r border-[#262d42] overflow-y-auto p-2.5 flex flex-col gap-3">
+              <div>
+                <div className="flex items-center justify-between px-1 mb-1.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">My Files</span>
+                  <button onClick={() => setShowNewFile((v) => !v)} className="text-[10px] font-bold px-2 py-0.5 rounded bg-violet text-white">+ New</button>
                 </div>
-              ))
-            )}
-          </div>
-
-          <div className="border-t border-slate-200 pt-2">
-            <div className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 px-1 mb-1.5">
-              10 Basic Programs
-            </div>
-            <div className="space-y-0.5">
-              {programs.map((p) => (
-                <button
-                  key={p.id}
-                  onClick={() => loadProgram(p)}
-                  className={`w-full text-left px-2 py-1.5 rounded text-xs leading-snug ${
-                    activeKey === `prog:${p.id}` ? "bg-violet text-white font-bold" : "hover:bg-freeze text-heavy"
-                  }`}
-                >
-                  {p.title}
-                </button>
-              ))}
-            </div>
-          </div>
-        </aside>
-
-        {/* DSA Lab Custom Layout: Files (Left) | Animation (Center) | Editor (Right) | Output Console (Bottom) */}
-        {isDsa ? (
-          <div className="lg:col-span-10 flex flex-col min-h-0 overflow-hidden">
-            <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden">
-              {/* Center: Animated DSA Visualizer */}
-              <section className="lg:col-span-7 overflow-auto bg-freeze/60 border-b lg:border-b-0 lg:border-r border-slate-300 min-h-[340px]">
-                <DSAVisualizer initialMode={visConfig.mode} initialAlgo={visConfig.algo} autoPlay={visConfig.autoPlay} />
-              </section>
-
-              {/* Right: Monaco Code Editor */}
-              <section className="lg:col-span-5 flex flex-col min-h-[300px]">
-                <div className="px-3 py-1.5 bg-[#2d2f3f] text-freeze text-xs font-mono flex items-center justify-between">
-                  <span>{filename}</span>
-                  <span className="text-ice uppercase font-bold">{language}</span>
-                </div>
-                <div className="flex-1 min-h-0">
-                  <Editor
-                    height="100%"
-                    language={MONACO_MAP[language] || "plaintext"}
-                    theme="vs-dark"
-                    value={code}
-                    onChange={(v) => setCode(v ?? "")}
-                    options={{
-                      fontSize: 13.5,
-                      minimap: { enabled: false },
-                      wordWrap: "on",
-                      automaticLayout: true,
-                      scrollBeyondLastLine: false
-                    }}
-                  />
-                </div>
-              </section>
-            </div>
-
-            {/* Bottom: Full-Width Output Console */}
-            <section className="h-36 shrink-0 flex flex-col border-t border-slate-300">
-              <div className="px-3 py-1 bg-[#232533] text-ice text-[11px] font-mono flex items-center justify-between">
-                <span>Output Console</span>
-                {output?.engine && <span className="text-lilac">{output.engine}{output.durationMs !== undefined ? ` · ${output.durationMs}ms` : ""}</span>}
-              </div>
-              <pre className="flex-1 bg-[#1e202d] text-freeze p-3 text-xs font-mono overflow-auto whitespace-pre-wrap">
-                {busy ? "Running..." : output ? (
-                  <>
-                    {output.stdout && <span>{output.stdout}</span>}
-                    {output.stderr && <span className="text-rose-300 block mt-1">{output.stderr}</span>}
-                    {!output.stdout && !output.stderr && "(Program finished with no output)"}
-                  </>
-                ) : "Click \"Run »\" to execute code & animate the DSA diagram in the center!"}
-              </pre>
-            </section>
-          </div>
-        ) : (
-        <>
-        {/* Center: Monaco Editor */}
-        <section className="lg:col-span-5 flex flex-col border-r border-slate-300 min-h-[340px]">
-          <div className="px-3 py-1.5 bg-[#2d2f3f] text-freeze text-xs font-mono flex items-center justify-between">
-            <span>{filename}</span>
-            <span className="text-ice uppercase font-bold">{language}</span>
-          </div>
-          <div className="flex-1 min-h-0">
-            <Editor
-              height="100%"
-              language={MONACO_MAP[language] || "plaintext"}
-              theme="vs-dark"
-              value={code}
-              onChange={(v) => setCode(v ?? "")}
-              options={{
-                fontSize: 13.5,
-                minimap: { enabled: false },
-                wordWrap: "on",
-                automaticLayout: true,
-                scrollBeyondLastLine: false
-              }}
-            />
-          </div>
-        </section>
-
-        {/* Right: Specialized Simulator Pane */}
-        <section className="lg:col-span-5 flex flex-col bg-white min-h-[340px] overflow-auto">
-          {isHtml ? (
-            <>
-              <div className="px-3 py-1.5 bg-freeze border-b border-slate-200 text-xs font-bold text-heavy">
-                Live Web Browser Preview
-              </div>
-              <iframe title="Live Preview" srcDoc={previewDoc} sandbox="allow-scripts" className="flex-1 w-full bg-white" />
-            </>
-          ) : is8085 ? (
-            <div className="p-3 space-y-3 bg-freeze/60 flex-1 overflow-auto">
-              <div className="flex items-center justify-between">
-                <strong className="text-xs uppercase tracking-wider text-heavy">Intel 8085 Simulator</strong>
-                <div className="flex gap-1.5">
-                  <button onClick={handleStep8085} className="px-2.5 py-1 rounded bg-heavy text-white text-xs font-bold">Step</button>
-                  <button onClick={handleRun} className="px-2.5 py-1 rounded bg-violet text-white text-xs font-bold">Run All</button>
-                  <button onClick={() => setSim85(createInitial8085())} className="px-2.5 py-1 rounded bg-white border border-slate-300 text-xs font-bold">Reset</button>
-                </div>
-              </div>
-
-              {/* Registers */}
-              <div className="grid grid-cols-4 gap-2">
-                {Object.entries(sim85.regs).map(([r, v]) => (
-                  <div key={r} className="bg-white border border-slate-300 rounded-lg p-2 text-center">
-                    <div className="text-[10px] font-bold text-slate-500">REG {r}</div>
-                    <div className="font-mono text-base font-extrabold text-violet">{hex2(v)}H</div>
-                  </div>
-                ))}
-                <div className="bg-heavy text-white rounded-lg p-2 text-center">
-                  <div className="text-[10px] text-ice font-bold">PC</div>
-                  <div className="font-mono text-base font-extrabold">{sim85.pc}</div>
-                </div>
-              </div>
-
-              {/* Flags */}
-              <div className="grid grid-cols-4 gap-2">
-                {Object.entries(sim85.flags).map(([f, v]) => (
-                  <div key={f} className={`rounded-lg py-1.5 text-center font-mono text-xs font-bold border ${v ? "bg-violet text-white border-violet" : "bg-white text-slate-500 border-slate-300"}`}>
-                    {f} = {v}
-                  </div>
-                ))}
-              </div>
-
-              {/* Memory */}
-              <div className="bg-white border border-slate-300 rounded-lg p-2.5">
-                <div className="text-[11px] font-bold text-heavy mb-1">Memory Locations</div>
-                {Object.keys(sim85.memory).length === 0 ? (
-                  <p className="text-xs text-slate-400">No STA memory writes yet.</p>
-                ) : (
-                  <div className="flex flex-wrap gap-2">
-                    {Object.entries(sim85.memory).map(([addr, val]) => (
-                      <span key={addr} className="font-mono text-xs bg-freeze border border-slate-300 px-2 py-1 rounded">
-                        <strong>{addr}</strong>: {val}H
-                      </span>
-                    ))}
-                  </div>
+                {showNewFile && (
+                  <form onSubmit={handleCreateFile} className="mb-2 flex gap-1">
+                    <input value={newFileName} onChange={(e) => setNewFileName(e.target.value)} placeholder="prog.py" className="flex-1 min-w-0 bg-[#0b0f19] border border-[#2f3852] rounded px-2 py-1 text-xs font-mono text-white" />
+                    <button type="submit" className="px-2 py-1 rounded bg-ice text-heavy text-[11px] font-bold">Add</button>
+                  </form>
                 )}
-              </div>
-
-              {/* Trace */}
-              <pre className="bg-[#232533] text-ice p-2.5 rounded-lg text-[11px] font-mono min-h-[120px] max-h-[200px] overflow-auto">
-                {sim85.trace.length ? sim85.trace.join("\n") : "Click Step or Run All to trace instructions..."}
-              </pre>
-            </div>
-          ) : isSql ? (
-            <div className="flex-1 flex flex-col p-3 gap-3">
-              <div className="flex flex-wrap gap-1.5 text-[11px] font-mono">
-                <span className="font-sans font-bold text-heavy">Tables:</span>
-                {["college_students", "college_courses", "college_enrollments"].map((t) => (
-                  <button
-                    key={t}
-                    onClick={() => setCode(`SELECT * FROM ${t};`)}
-                    className="px-2 py-0.5 rounded-full bg-freeze border border-slate-300 hover:border-violet text-heavy"
-                  >
-                    {t}
-                  </button>
+                {customFiles.length === 0 ? (
+                  <p className="text-[11px] text-slate-500 px-1">Click + New to create a file.</p>
+                ) : customFiles.map((f) => (
+                  <div key={f.id} onClick={() => loadCustomFile(f)} className={`flex items-center justify-between px-2 py-1 rounded text-xs font-mono cursor-pointer mb-0.5 ${activeKey === `file:${f.id}` ? "bg-violet/30 border border-violet text-white" : "text-slate-300 hover:bg-[#1c2336]"}`}>
+                    <span className="truncate">{f.filename}</span>
+                    <button onClick={(e) => { e.stopPropagation(); handleDeleteFile(f.id); }} className="opacity-70 hover:text-rose-400 ml-1">×</button>
+                  </div>
                 ))}
               </div>
-              {output?.stderr && <div className="p-2 rounded bg-rose-50 text-rose-700 text-xs font-mono border border-rose-200">{output.stderr}</div>}
-              {output?.columns?.length > 0 ? (
-                <div className="border border-slate-300 rounded-lg overflow-auto flex-1">
-                  <table className="w-full text-xs">
-                    <thead className="bg-heavy text-white">
-                      <tr>{output.columns.map((c) => <th key={c} className="px-2.5 py-2 text-left font-mono">{c}</th>)}</tr>
-                    </thead>
-                    <tbody>
-                      {output.rows.map((r, i) => (
-                        <tr key={i} className="border-t border-slate-200 hover:bg-freeze/60">
-                          {output.columns.map((c) => <td key={c} className="px-2.5 py-1.5 font-mono">{String(r[c] ?? "NULL")}</td>)}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+
+              <div className="border-t border-[#262d42] pt-2">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1 mb-1.5">10 Basic Programs</div>
+                <div className="space-y-0.5">
+                  {programs.map((p) => (
+                    <button key={p.id} onClick={() => loadProgram(p)} className={`w-full text-left px-2 py-1.5 rounded text-xs leading-snug ${activeKey === `prog:${p.id}` ? "bg-violet text-white font-bold" : "text-slate-300 hover:bg-[#1c2336]"}`}>
+                      {p.title}
+                    </button>
+                  ))}
                 </div>
-              ) : (
-                <div className="flex-1 bg-freeze/40 rounded-lg p-4 text-xs text-slate-500">
-                  {output?.stdout || "Click \"Run »\" to execute your SQL query against the college SQLite database."}
-                </div>
-              )}
+              </div>
+            </aside>
+          )}
+
+          {/* Main Workbench Stack */}
+          {isDsa ? (
+            /* DSA Lab: Animation Center | Editor Right | Integrated Terminal Bottom */
+            <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+              <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 min-h-0 overflow-hidden">
+                <section className="lg:col-span-7 overflow-auto bg-freeze text-heavy border-b lg:border-b-0 lg:border-r border-[#262d42]">
+                  <DSAVisualizer initialMode={visConfig.mode} initialAlgo={visConfig.algo} autoPlay={visConfig.autoPlay} />
+                </section>
+                <section className="lg:col-span-5 flex flex-col min-h-[260px] bg-[#0f1320]">
+                  <div className="h-8 bg-[#141926] border-b border-[#262d42] flex items-center px-3 text-xs font-mono text-amber-300 justify-between">
+                    <span>{language.toUpperCase()} · {filename}</span>
+                    <span className="text-slate-500 text-[10px]">{lab.id} &gt; {filename}</span>
+                  </div>
+                  <div className="flex-1 min-h-0">
+                    <Editor height="100%" language={MONACO_MAP[language] || "plaintext"} theme="vs-dark" value={code} onChange={(v) => setCode(v ?? "")} onMount={handleEditorMount} options={{ fontSize: 13.5, minimap: { enabled: false }, wordWrap: "on", automaticLayout: true, scrollBeyondLastLine: false }} />
+                  </div>
+                </section>
+              </div>
+              {terminalPanel}
             </div>
           ) : (
-            <div className="flex-1 flex flex-col">
-              {!isBash && (
-                <div className="p-3 border-b border-slate-200">
-                  <label className="block text-xs font-bold text-heavy mb-1">Program Input (stdin)</label>
-                  <textarea
-                    value={stdin}
-                    onChange={(e) => setStdin(e.target.value)}
-                    rows={2}
-                    placeholder="Enter input values..."
-                    className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-violet"
-                  />
+            /* Video-Style Vertical IDE Stack for All Other 11 Labs:
+               Tab Bar + Breadcrumb -> Monaco Editor -> Glowing 2-Box WorkflowPanel -> Integrated Terminal */
+            <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+              {/* Editor Tab Bar & Breadcrumb */}
+              <div className="bg-[#141926] border-b border-[#262d42] px-3 flex items-center justify-between h-8 shrink-0">
+                <div className="flex items-center gap-2 text-xs font-mono">
+                  <span className="px-2.5 py-1 rounded-t bg-[#0f1320] border-t-2 border-ice text-amber-300 font-bold">
+                    {language.toUpperCase()} {filename}
+                  </span>
+                  <span className="hidden sm:inline text-slate-500 text-[11px]">{lab.id} &gt; {filename}</span>
                 </div>
-              )}
-              <div className="px-3 py-1.5 bg-[#232533] text-ice text-xs font-mono flex items-center justify-between">
-                <span>{isBash ? "student@campusvlab:~$" : "Output Console"}</span>
-                {output?.engine && <span className="text-[10px] text-lilac">{output.engine} · {output.durationMs}ms</span>}
+                <span className={`text-[11px] font-mono font-bold ${phase === "success" ? "text-emerald-400" : phase === "error" ? "text-rose-400" : phase === "running" ? "text-amber-300" : "text-slate-500"}`}>
+                  {phase === "success" ? "● Passed" : phase === "error" ? "● Error" : phase === "running" ? "● Running" : "● Ready"}
+                </span>
               </div>
-              <pre className="flex-1 bg-[#1e202d] text-freeze p-3 text-xs font-mono whitespace-pre-wrap overflow-auto">
-                {busy && "Executing code..."}
-                {!busy && !output && (isBash ? "student@campusvlab:~$ Click \"Run »\" to execute shell script." : "Click \"Run »\" to see program output.")}
-                {!busy && output && (
-                  <>
-                    {isBash && output.ok && <span className="text-emerald-400">student@campusvlab:~$ bash {filename}{"\n"}</span>}
-                    {output.stdout && <span>{output.stdout}</span>}
-                    {output.stderr && <span className="text-rose-300 block mt-1">{output.stderr}</span>}
-                    {!output.stdout && !output.stderr && "(Program finished with no output)"}
-                  </>
-                )}
-              </pre>
+
+              {/* Code Editor (Top) */}
+              <section className={`${showWorkflow ? "flex-[1.15]" : "flex-1"} min-h-[160px] bg-[#0f1320]`}>
+                <Editor
+                  height="100%"
+                  language={MONACO_MAP[language] || "plaintext"}
+                  theme="vs-dark"
+                  value={code}
+                  onChange={(v) => setCode(v ?? "")}
+                  onMount={handleEditorMount}
+                  options={{ fontSize: 14, minimap: { enabled: false }, wordWrap: "on", automaticLayout: true, scrollBeyondLastLine: false, padding: { top: 8 } }}
+                />
+              </section>
+
+              {/* Glowing 2-Box Workflow Visualizer (Middle — signature of the video!) */}
+              {showWorkflow && (
+                <section className={`${isHtml || isSql ? "flex-[1.1]" : "h-56 shrink-0"} border-t border-[#262d42] min-h-[180px]`}>
+                  <WorkflowPanel
+                    language={language}
+                    code={code}
+                    stdin={stdin}
+                    phase={phase}
+                    activeStep={activeStep}
+                    output={output}
+                    previewDoc={previewDoc}
+                    sim85={sim85}
+                    onStep8085={handleStep8085}
+                    onRunAll8085={() => handleRun()}
+                    onReset8085={() => { setSim85(createInitial8085()); setPhase("idle"); setOutput(null); }}
+                    onQuickSql={(q) => { setCode(q); handleRun(q); }}
+                  />
+                </section>
+              )}
+
+              {/* Bottom Integrated VS Code Terminal */}
+              {terminalPanel}
             </div>
           )}
-        </section>
-        </>
-        )}
-      </div>
+        </div>
       )}
+
+      {/* Bottom VS Code Status Bar */}
+      <footer className={`h-6 ${statusBarBg} text-white px-3 text-[11px] font-mono flex items-center justify-between shrink-0 transition-colors`}>
+        <div className="flex items-center gap-3">
+          <span>⑂ main</span>
+          <span>⊗ {errCount}</span>
+          <span>△ 0</span>
+          {output?.engine && <span className="hidden sm:inline">{output.engine}</span>}
+        </div>
+        <div className="flex items-center gap-3">
+          <span>Ln {cursorPos.ln}, Col {cursorPos.col}</span>
+          <span className="hidden sm:inline">UTF-8</span>
+          <span className="uppercase font-bold">{language}</span>
+        </div>
+      </footer>
     </div>
   );
 }
