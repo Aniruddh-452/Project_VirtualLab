@@ -1,8 +1,9 @@
 // client/src/components/LabSimulator.jsx
 // Full VS Code-style Interactive Lab Workbench:
-// - Large full-size Monaco Editor by default
-// - Toggleable Files Explorer (Ctrl+B), Toggleable Terminal (Ctrl+`), Optional Workflow Panel
-// - Output shows DIRECTLY inside TERMINAL (no separate OUTPUT section)
+// - Big full-size Monaco Editor by default
+// - Clicking "Run" shows ONLY Workflow + Terminal (Output) with a "Back to Editor" button
+// - Every visible panel edge has real VS Code double-direction arrow drag resizing (col-resize / row-resize)
+// - Toggleable Files Explorer (Ctrl+B), Editor, Workflow, Terminal (Ctrl+`)
 // - DSA Lab: Full-width Animated Visualizer with NO right-side code panel
 
 import React, { useEffect, useRef, useState } from "react";
@@ -72,6 +73,10 @@ function findActiveLine(code, language, isErr, stderrText) {
   return Math.max(1, Math.min(3, lines.length));
 }
 
+function clamp(v, min, max) {
+  return Math.max(min, Math.min(max, v));
+}
+
 export default function LabSimulator({ lab, user, onBack }) {
   const [programs, setPrograms] = useState([]);
   const [customFiles, setCustomFiles] = useState([]);
@@ -87,12 +92,18 @@ export default function LabSimulator({ lab, user, onBack }) {
   const [phase, setPhase] = useState("idle"); // idle | running | success | error
   const [activeStep, setActiveStep] = useState(0);
 
-  // Toggleable VS Code panels (big editor by default!)
+  // Toggleable VS Code panels
   const [showExplorer, setShowExplorer] = useState(true);
+  const [showEditor, setShowEditor] = useState(true);
+  const [showWorkflow, setShowWorkflow] = useState(false);
   const [showTerminal, setShowTerminal] = useState(false);
-  const [termTall, setTermTall] = useState(false);
   const [termTab, setTermTab] = useState("TERMINAL"); // TERMINAL | PROBLEMS | INPUT
-  const [showWorkflow, setShowWorkflow] = useState(["html", "sql", "asm8085"].includes(lab.default_lang));
+
+  // Manual VS Code resizable panel sizes (pixels)
+  const [explorerW, setExplorerW] = useState(224);
+  const [workflowH, setWorkflowH] = useState(250);
+  const [terminalH, setTerminalH] = useState(220);
+  const [dragging, setDragging] = useState(null); // null | "x" | "y"
 
   const [cursorPos, setCursorPos] = useState({ ln: 1, col: 1 });
   const [toast, setToast] = useState("");
@@ -113,6 +124,44 @@ export default function LabSimulator({ lab, user, onBack }) {
   function notify(msg) {
     setToast(msg);
     setTimeout(() => setToast(""), 2400);
+  }
+
+  // Smooth VS Code double-direction arrow drag resizer
+  function beginResize(axis, e, onDelta) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    setDragging(axis);
+    document.body.style.cursor = axis === "x" ? "col-resize" : "row-resize";
+    document.body.style.userSelect = "none";
+
+    function onMove(ev) {
+      onDelta(ev.clientX - startX, ev.clientY - startY);
+    }
+    function onUp() {
+      setDragging(null);
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    }
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  }
+
+  function startExplorerResize(e) {
+    const base = explorerW;
+    beginResize("x", e, (dx) => setExplorerW(clamp(base + dx, 150, 480)));
+  }
+
+  function startWorkflowResize(e) {
+    const base = workflowH;
+    beginResize("y", e, (_, dy) => setWorkflowH(clamp(base - dy, 130, Math.round(window.innerHeight * 0.65))));
+  }
+
+  function startTerminalResize(e) {
+    const base = terminalH;
+    beginResize("y", e, (_, dy) => setTerminalH(clamp(base - dy, 100, Math.round(window.innerHeight * 0.65))));
   }
 
   function clearStepTimer() {
@@ -139,7 +188,7 @@ export default function LabSimulator({ lab, user, onBack }) {
     return { mode: "sort", algo: "bubble", autoPlay: true };
   }
 
-  // VS Code keyboard shortcuts: Ctrl+B (Explorer), Ctrl+` (Terminal)
+  // VS Code keyboard shortcuts: Ctrl+B (Files), Ctrl+` (Terminal)
   useEffect(() => {
     function onKey(e) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
@@ -174,8 +223,9 @@ export default function LabSimulator({ lab, user, onBack }) {
     let cancel = false;
     clearStepTimer();
     setPhase("idle");
+    setShowEditor(true);
+    setShowWorkflow(false);
     setShowTerminal(false);
-    setShowWorkflow(["html", "sql", "asm8085"].includes(lab.default_lang));
     setViewMode(lab.mode === "dsa" ? "visual" : "code");
     API.getLabPrograms(lab.id).then((data) => {
       if (cancel) return;
@@ -209,6 +259,8 @@ export default function LabSimulator({ lab, user, onBack }) {
     setSim85(createInitial8085());
     if (isDsa) {
       setVisConfig(syncDsaConfig(p.filename));
+    } else {
+      setShowEditor(true);
     }
   }
 
@@ -223,6 +275,12 @@ export default function LabSimulator({ lab, user, onBack }) {
     setPhase("idle");
     setSim85(createInitial8085());
     setViewMode("code");
+    setShowEditor(true);
+  }
+
+  function backToEditor() {
+    setShowEditor(true);
+    setShowExplorer(true);
   }
 
   async function handleCreateFile(e) {
@@ -242,6 +300,7 @@ export default function LabSimulator({ lab, user, onBack }) {
     setShowNewFile(false);
     setPhase("idle");
     setViewMode("code");
+    setShowEditor(true);
     notify(`Created ${res.filename}`);
   }
 
@@ -267,29 +326,45 @@ export default function LabSimulator({ lab, user, onBack }) {
     URL.revokeObjectURL(url);
   }
 
+  // Clicking Run focuses cleanly on ONLY Workflow + Output (Terminal)!
+  function focusRunOutput() {
+    setShowExplorer(false);
+    setShowEditor(false);
+    setShowWorkflow(true);
+    setShowTerminal(true);
+    setTermTab("TERMINAL");
+  }
+
   async function handleRun(overrideCode) {
     const src = typeof overrideCode === "string" ? overrideCode : code;
-    if (isHtml) {
+    if (isDsa && viewMode === "visual") {
+      setVisConfig(syncDsaConfig(filename));
+      setShowTerminal(true);
+      setTermTab("TERMINAL");
+    } else if (!isDsa) {
+      focusRunOutput();
+    } else {
+      // DSA code editor Run -> show terminal output
+      setShowExplorer(false);
+      setShowEditor(false);
       setShowWorkflow(true);
       setShowTerminal(true);
       setTermTab("TERMINAL");
+    }
+
+    if (isHtml) {
       startWorkflowAnim();
       setPreviewDoc(src);
       setTimeout(() => {
         clearStepTimer();
         setPhase("success");
         setActiveStep(4);
-        setOutput({ ok: true, stdout: "HTML/CSS/JS rendered cleanly in live preview.", stderr: "", engine: "Browser Iframe", durationMs: 10 });
-      }, 350);
+        setOutput({ ok: true, stdout: "HTML/CSS/JS rendered cleanly in live preview.", stderr: "", engine: "Browser Iframe", durationMs: 12 });
+      }, 300);
       return;
     }
-    if (isDsa && viewMode === "visual") {
-      setVisConfig(syncDsaConfig(filename));
-    }
+
     if (is8085) {
-      setShowWorkflow(true);
-      setShowTerminal(true);
-      setTermTab("TERMINAL");
       startWorkflowAnim();
       const result = runAll8085(src);
       setTimeout(() => {
@@ -301,10 +376,9 @@ export default function LabSimulator({ lab, user, onBack }) {
       }, 280);
       return;
     }
+
     setBusy(true);
     setOutput(null);
-    setShowTerminal(true);
-    setTermTab("TERMINAL");
     startWorkflowAnim();
     try {
       const res = await API.runCode({ language, code: src, stdin, filename });
@@ -355,102 +429,105 @@ export default function LabSimulator({ lab, user, onBack }) {
   const errCount = phase === "error" ? 1 : 0;
   const cmdString = (CMD_PREVIEW[language] || CMD_PREVIEW.python)(filename);
   const statusBarBg = phase === "error" ? "bg-rose-700" : phase === "success" ? "bg-emerald-700" : "bg-[#007acc]";
+  const isRunOnlyView = viewMode === "code" && !showEditor && showWorkflow;
 
-  // Single Unified VS Code Terminal (output renders directly inside TERMINAL!)
+  // VS Code double-arrow drag handle helpers
+  const HResizer = ({ onMouseDown, title }) => (
+    <div
+      onMouseDown={onMouseDown}
+      title={title || "Drag to resize"}
+      className="h-2 shrink-0 bg-[#1a2033] hover:bg-ice/70 border-y border-[#262d42] cursor-row-resize flex items-center justify-center group transition-colors"
+    >
+      <span className="w-10 h-0.5 rounded bg-slate-500 group-hover:bg-heavy" />
+    </div>
+  );
+
+  const VResizer = ({ onMouseDown, title }) => (
+    <div
+      onMouseDown={onMouseDown}
+      title={title || "Drag to resize"}
+      className="w-1.5 shrink-0 bg-[#1a2033] hover:bg-ice/70 border-x border-[#262d42] cursor-col-resize flex items-center justify-center group transition-colors"
+    >
+      <span className="h-10 w-0.5 rounded bg-slate-500 group-hover:bg-heavy" />
+    </div>
+  );
+
+  // Unified Terminal (output displays directly inside TERMINAL!)
   const terminalPanel = showTerminal && (
-    <section className={`${termTall ? "h-80" : "h-48"} shrink-0 flex flex-col bg-[#0b0f19] border-t border-[#262d42]`}>
-      <div className="px-3 bg-[#101522] border-b border-[#262d42] flex items-center justify-between gap-2">
-        <div className="flex items-center gap-4 text-[11px] font-mono uppercase tracking-wider">
-          <button
-            onClick={() => setTermTab("TERMINAL")}
-            className={`py-2 border-b-2 ${termTab === "TERMINAL" ? "border-ice text-white font-bold" : "border-transparent text-slate-400 hover:text-slate-200"}`}
-          >
-            TERMINAL
-          </button>
-          <button
-            onClick={() => setTermTab("PROBLEMS")}
-            className={`py-2 border-b-2 ${termTab === "PROBLEMS" ? "border-ice text-white font-bold" : "border-transparent text-slate-400 hover:text-slate-200"}`}
-          >
-            PROBLEMS {errCount > 0 ? `(${errCount})` : ""}
-          </button>
-          <button
-            onClick={() => setTermTab("INPUT")}
-            className={`py-2 border-b-2 ${termTab === "INPUT" ? "border-ice text-white font-bold" : "border-transparent text-slate-400 hover:text-slate-200"}`}
-          >
-            INPUT (STDIN)
-          </button>
-        </div>
-
-        <div className="flex items-center gap-2 text-[11px] font-mono">
-          {output?.engine && (
-            <span className="hidden sm:inline text-ice">
-              {output.engine}{output.durationMs !== undefined ? ` · ${output.durationMs}ms` : ""}
-            </span>
-          )}
-          <button
-            onClick={() => setOutput(null)}
-            title="Clear terminal"
-            className="px-1.5 py-0.5 rounded text-slate-400 hover:text-white hover:bg-[#232a3e]"
-          >
-            Clear
-          </button>
-          <button
-            onClick={() => setTermTall((v) => !v)}
-            title="Toggle terminal height"
-            className="px-1.5 py-0.5 rounded text-slate-400 hover:text-white hover:bg-[#232a3e]"
-          >
-            {termTall ? "▼" : "▲"}
-          </button>
-          <button
-            onClick={() => setShowTerminal(false)}
-            title="Hide terminal (Ctrl+`)"
-            className="px-1.5 py-0.5 rounded text-slate-400 hover:text-white hover:bg-[#232a3e] text-sm leading-none"
-          >
-            ×
-          </button>
-        </div>
-      </div>
-
-      <div className="flex-1 overflow-auto p-3 font-mono text-xs">
-        {termTab === "INPUT" ? (
-          <textarea
-            value={stdin}
-            onChange={(e) => setStdin(e.target.value)}
-            placeholder="Enter stdin values here (for scanf, input(), Scanner, cin)..."
-            className="w-full h-full bg-[#141a29] border border-[#2d3650] rounded p-2 text-ice font-mono text-xs outline-none focus:border-ice resize-none"
-          />
-        ) : termTab === "PROBLEMS" ? (
-          errCount === 0 ? (
-            <div className="text-emerald-400">No problems detected in {filename}. ✓</div>
-          ) : (
-            <pre className="text-rose-300 whitespace-pre-wrap">{output?.stderr}</pre>
-          )
-        ) : (
-          <div className="space-y-2">
-            <div className="text-slate-300">
-              <span className="text-sky-400">PS R:\CampusVLab\{lab.id}&gt;</span>{" "}
-              <span className="text-amber-300">{cmdString}</span>
-            </div>
-            {busy ? (
-              <div className="text-amber-300 animate-pulse">Running program...</div>
-            ) : !output ? (
-              <div className="text-slate-500">Type code and click ▶ Run to see output here.</div>
-            ) : output.ok ? (
-              <div className="flex items-start gap-2">
-                <pre className="text-emerald-300 text-sm font-bold whitespace-pre-wrap">{output.stdout || "(no output)"}</pre>
-                <span className="inline-grid place-items-center w-5 h-5 rounded bg-emerald-400 text-[#071a12] font-black text-xs shrink-0 mt-0.5">✓</span>
-              </div>
-            ) : (
-              <pre className="text-rose-400 text-sm font-semibold whitespace-pre-wrap">{output.stderr || output.stdout || "Error executing code."}</pre>
-            )}
+    <>
+      <HResizer onMouseDown={startTerminalResize} title="Drag up/down to resize Terminal" />
+      <section
+        style={{ height: (showEditor || showWorkflow || (isDsa && viewMode === "visual")) ? `${terminalH}px` : undefined }}
+        className={`${(showEditor || showWorkflow || (isDsa && viewMode === "visual")) ? "shrink-0" : "flex-1"} flex flex-col bg-[#0b0f19] min-h-[100px]`}
+      >
+        <div className="px-3 bg-[#101522] border-b border-[#262d42] flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-4 text-[11px] font-mono uppercase tracking-wider">
+            <button onClick={() => setTermTab("TERMINAL")} className={`py-2 border-b-2 ${termTab === "TERMINAL" ? "border-ice text-white font-bold" : "border-transparent text-slate-400 hover:text-slate-200"}`}>
+              TERMINAL
+            </button>
+            <button onClick={() => setTermTab("PROBLEMS")} className={`py-2 border-b-2 ${termTab === "PROBLEMS" ? "border-ice text-white font-bold" : "border-transparent text-slate-400 hover:text-slate-200"}`}>
+              PROBLEMS {errCount > 0 ? `(${errCount})` : ""}
+            </button>
+            <button onClick={() => setTermTab("INPUT")} className={`py-2 border-b-2 ${termTab === "INPUT" ? "border-ice text-white font-bold" : "border-transparent text-slate-400 hover:text-slate-200"}`}>
+              INPUT (STDIN)
+            </button>
           </div>
-        )}
-      </div>
-    </section>
+          <div className="flex items-center gap-2 text-[11px] font-mono">
+            {output?.engine && <span className="hidden sm:inline text-ice">{output.engine}{output.durationMs !== undefined ? ` · ${output.durationMs}ms` : ""}</span>}
+            <button onClick={() => setOutput(null)} className="px-1.5 py-0.5 rounded text-slate-400 hover:text-white hover:bg-[#232a3e]">Clear</button>
+            <button onClick={() => setShowTerminal(false)} title="Hide Terminal (Ctrl+`)" className="px-1.5 py-0.5 rounded text-slate-400 hover:text-white hover:bg-[#232a3e] text-sm leading-none">×</button>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-auto p-3 font-mono text-xs">
+          {termTab === "INPUT" ? (
+            <textarea
+              value={stdin}
+              onChange={(e) => setStdin(e.target.value)}
+              placeholder="Enter stdin values here (for scanf, input(), Scanner, cin)..."
+              className="w-full h-full bg-[#141a29] border border-[#2d3650] rounded p-2 text-ice font-mono text-xs outline-none focus:border-ice resize-none"
+            />
+          ) : termTab === "PROBLEMS" ? (
+            errCount === 0 ? (
+              <div className="text-emerald-400">No problems detected in {filename}. ✓</div>
+            ) : (
+              <pre className="text-rose-300 whitespace-pre-wrap">{output?.stderr}</pre>
+            )
+          ) : (
+            <div className="space-y-2">
+              <div className="text-slate-300">
+                <span className="text-sky-400">PS R:\CampusVLab\{lab.id}&gt;</span>{" "}
+                <span className="text-amber-300">{cmdString}</span>
+              </div>
+              {busy ? (
+                <div className="text-amber-300 animate-pulse">Running program...</div>
+              ) : !output ? (
+                <div className="text-slate-500">Click ▶ Run to execute and see output here.</div>
+              ) : output.ok ? (
+                <div className="flex items-start gap-2">
+                  <pre className="text-emerald-300 text-sm font-bold whitespace-pre-wrap">{output.stdout || "(no output)"}</pre>
+                  <span className="inline-grid place-items-center w-5 h-5 rounded bg-emerald-400 text-[#071a12] font-black text-xs shrink-0 mt-0.5">✓</span>
+                </div>
+              ) : (
+                <pre className="text-rose-400 text-sm font-semibold whitespace-pre-wrap">{output.stderr || output.stdout || "Error executing code."}</pre>
+              )}
+            </div>
+          )}
+        </div>
+      </section>
+    </>
   );
 
   return (
-    <div className="flex flex-col h-[calc(100vh-56px)] bg-[#0d111a] text-slate-200 overflow-hidden">
+    <div className="flex flex-col h-[calc(100vh-56px)] bg-[#0d111a] text-slate-200 overflow-hidden relative">
+      {/* Transparent overlay during drag so iframe/Monaco never swallows mousemove */}
+      {dragging && (
+        <div
+          className="fixed inset-0 z-50"
+          style={{ cursor: dragging === "x" ? "col-resize" : "row-resize" }}
+        />
+      )}
+
       <style>{`
         .cvlab-line-ok { background: rgba(16, 185, 129, 0.18) !important; border-left: 3px solid #22c55e; }
         .cvlab-line-err { background: rgba(244, 63, 94, 0.2) !important; border-left: 3px solid #ef4444; }
@@ -474,34 +551,27 @@ export default function LabSimulator({ lab, user, onBack }) {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {toast && <span className="hidden lg:inline-block px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[11px] font-bold">{toast}</span>}
+          {toast && <span className="hidden xl:inline-block px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[11px] font-bold">{toast}</span>}
 
-          {/* Quick VS Code Layout Toggle Buttons */}
+          {/* Show / Hide Panel Toggles */}
           {viewMode !== "quiz" && (
-            <div className="hidden sm:inline-flex items-center gap-1 mr-1">
-              <button
-                onClick={() => setShowExplorer((v) => !v)}
-                title="Show / Hide Files (Ctrl+B)"
-                className={`px-2 py-1 rounded text-[11px] font-bold border ${showExplorer ? "bg-[#232a3e] border-ice text-ice" : "border-[#2a3248] text-slate-400 hover:text-white"}`}
-              >
+            <div className="hidden md:inline-flex items-center gap-1 mr-1">
+              <button onClick={() => setShowExplorer((v) => !v)} title="Show / Hide Files (Ctrl+B)" className={`px-2 py-1 rounded text-[11px] font-bold border ${showExplorer ? "bg-[#232a3e] border-ice text-ice" : "border-[#2a3248] text-slate-400 hover:text-white"}`}>
                 Files
               </button>
-              <button
-                onClick={() => setShowTerminal((v) => !v)}
-                title="Show / Hide Terminal (Ctrl+`)"
-                className={`px-2 py-1 rounded text-[11px] font-bold border ${showTerminal ? "bg-[#232a3e] border-ice text-ice" : "border-[#2a3248] text-slate-400 hover:text-white"}`}
-              >
+              {viewMode === "code" && (
+                <>
+                  <button onClick={() => setShowEditor((v) => !v)} title="Show / Hide Editor" className={`px-2 py-1 rounded text-[11px] font-bold border ${showEditor ? "bg-[#232a3e] border-ice text-ice" : "border-[#2a3248] text-slate-400 hover:text-white"}`}>
+                    Editor
+                  </button>
+                  <button onClick={() => setShowWorkflow((v) => !v)} title="Show / Hide Workflow" className={`px-2 py-1 rounded text-[11px] font-bold border ${showWorkflow ? "bg-[#232a3e] border-emerald-400 text-emerald-300" : "border-[#2a3248] text-slate-400 hover:text-white"}`}>
+                    Workflow
+                  </button>
+                </>
+              )}
+              <button onClick={() => setShowTerminal((v) => !v)} title="Show / Hide Terminal (Ctrl+`)" className={`px-2 py-1 rounded text-[11px] font-bold border ${showTerminal ? "bg-[#232a3e] border-ice text-ice" : "border-[#2a3248] text-slate-400 hover:text-white"}`}>
                 Terminal
               </button>
-              {!isDsa && viewMode === "code" && (
-                <button
-                  onClick={() => setShowWorkflow((v) => !v)}
-                  title="Show / Hide Workflow Panel"
-                  className={`px-2 py-1 rounded text-[11px] font-bold border ${showWorkflow ? "bg-[#232a3e] border-emerald-400 text-emerald-300" : "border-[#2a3248] text-slate-400 hover:text-white"}`}
-                >
-                  Workflow
-                </button>
-              )}
             </div>
           )}
 
@@ -510,19 +580,25 @@ export default function LabSimulator({ lab, user, onBack }) {
             {isDsa && (
               <button onClick={() => setViewMode("visual")} className={`px-2.5 py-0.5 rounded font-bold ${viewMode === "visual" ? "bg-ice text-heavy" : "text-slate-300"}`}>Animate</button>
             )}
-            <button onClick={() => setViewMode("code")} className={`px-2.5 py-0.5 rounded font-bold ${viewMode === "code" ? "bg-violet text-white" : "text-slate-300"}`}>Editor</button>
+            <button onClick={() => { setViewMode("code"); setShowEditor(true); }} className={`px-2.5 py-0.5 rounded font-bold ${viewMode === "code" ? "bg-violet text-white" : "text-slate-300"}`}>Code</button>
             <button onClick={() => setViewMode("quiz")} className={`px-2.5 py-0.5 rounded font-bold ${viewMode === "quiz" ? "bg-violet text-white" : "text-slate-300"}`}>Quiz (20)</button>
           </div>
 
+          {viewMode === "code" && isRunOnlyView && (
+            <button onClick={backToEditor} className="px-3 py-1 rounded bg-ice text-heavy text-[11px] font-extrabold hover:opacity-90">
+              ← Back to Editor
+            </button>
+          )}
+
           {viewMode === "code" && (
             <>
-              <button onClick={handleDownload} className="hidden md:inline-block px-2.5 py-1 rounded bg-[#232a3e] hover:bg-[#313b56] text-[11px] font-semibold">Download</button>
+              <button onClick={handleDownload} className="hidden lg:inline-block px-2.5 py-1 rounded bg-[#232a3e] hover:bg-[#313b56] text-[11px] font-semibold">Download</button>
               <button onClick={handleSaveFile} className="px-2.5 py-1 rounded bg-lilac text-heavy text-[11px] font-bold">Save</button>
               {user?.role === "student" && (
                 <button onClick={handleSubmitRecord} className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-600 text-black text-[11px] font-extrabold">Submit</button>
               )}
               <button onClick={() => handleRun()} disabled={busy} className="px-3.5 py-1 rounded bg-violet hover:opacity-90 text-white text-[11px] font-extrabold disabled:opacity-50">
-                {busy ? "Running..." : isHtml ? "Preview »" : "▶ Run"}
+                {busy ? "Running..." : isHtml ? "▶ Preview" : "▶ Run"}
               </button>
             </>
           )}
@@ -540,14 +616,15 @@ export default function LabSimulator({ lab, user, onBack }) {
             <button onClick={() => setShowExplorer((v) => !v)} title="Show/Hide Files (Ctrl+B)" className={`w-8 h-8 rounded-lg grid place-items-center text-sm ${showExplorer ? "bg-[#232a3e] text-white border-l-2 border-ice" : "text-slate-400 hover:text-white"}`}>
               📁
             </button>
+            <button onClick={() => setShowEditor((v) => !v)} title="Show/Hide Editor" className={`w-8 h-8 rounded-lg grid place-items-center text-xs font-mono font-bold ${showEditor && viewMode === "code" ? "bg-[#232a3e] text-ice border-l-2 border-ice" : "text-slate-400 hover:text-white"}`}>
+              {"{}"}
+            </button>
+            <button onClick={() => setShowWorkflow((v) => !v)} title="Show/Hide Workflow" className={`w-8 h-8 rounded-lg grid place-items-center text-sm ${showWorkflow ? "bg-[#232a3e] text-emerald-300 border-l-2 border-emerald-400" : "text-slate-400 hover:text-white"}`}>
+              ⚡
+            </button>
             <button onClick={() => setShowTerminal((v) => !v)} title="Show/Hide Terminal (Ctrl+`)" className={`w-8 h-8 rounded-lg grid place-items-center text-xs font-mono font-bold ${showTerminal ? "bg-[#232a3e] text-ice border-l-2 border-ice" : "text-slate-400 hover:text-white"}`}>
               &gt;_
             </button>
-            {!isDsa && (
-              <button onClick={() => setShowWorkflow((v) => !v)} title="Show/Hide Workflow" className={`w-8 h-8 rounded-lg grid place-items-center text-sm ${showWorkflow ? "bg-[#232a3e] text-emerald-300" : "text-slate-400 hover:text-white"}`}>
-                ⚡
-              </button>
-            )}
             <button onClick={() => handleRun()} title="Run Program" className="w-8 h-8 rounded-lg grid place-items-center text-sm text-emerald-400 hover:bg-[#232a3e]">
               ▶
             </button>
@@ -559,46 +636,49 @@ export default function LabSimulator({ lab, user, onBack }) {
             </button>
           </nav>
 
-          {/* Toggleable Files Explorer Sidebar */}
+          {/* Resizable Files Explorer Sidebar */}
           {showExplorer && (
-            <aside className="w-56 shrink-0 bg-[#111624] border-r border-[#262d42] overflow-y-auto p-2.5 flex flex-col gap-3">
-              <div>
-                <div className="flex items-center justify-between px-1 mb-1.5">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">My Files</span>
-                  <button onClick={() => setShowNewFile((v) => !v)} className="text-[10px] font-bold px-2 py-0.5 rounded bg-violet text-white">+ New</button>
-                </div>
-                {showNewFile && (
-                  <form onSubmit={handleCreateFile} className="mb-2 flex gap-1">
-                    <input value={newFileName} onChange={(e) => setNewFileName(e.target.value)} placeholder="prog.py" className="flex-1 min-w-0 bg-[#0b0f19] border border-[#2f3852] rounded px-2 py-1 text-xs font-mono text-white" />
-                    <button type="submit" className="px-2 py-1 rounded bg-ice text-heavy text-[11px] font-bold">Add</button>
-                  </form>
-                )}
-                {customFiles.length === 0 ? (
-                  <p className="text-[11px] text-slate-500 px-1">Click + New to create a file.</p>
-                ) : customFiles.map((f) => (
-                  <div key={f.id} onClick={() => loadCustomFile(f)} className={`flex items-center justify-between px-2 py-1 rounded text-xs font-mono cursor-pointer mb-0.5 ${activeKey === `file:${f.id}` ? "bg-violet/30 border border-violet text-white" : "text-slate-300 hover:bg-[#1c2336]"}`}>
-                    <span className="truncate">{f.filename}</span>
-                    <button onClick={(e) => { e.stopPropagation(); handleDeleteFile(f.id); }} className="opacity-70 hover:text-rose-400 ml-1">×</button>
+            <>
+              <aside style={{ width: `${explorerW}px` }} className="shrink-0 bg-[#111624] overflow-y-auto p-2.5 flex flex-col gap-3">
+                <div>
+                  <div className="flex items-center justify-between px-1 mb-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">My Files</span>
+                    <button onClick={() => setShowNewFile((v) => !v)} className="text-[10px] font-bold px-2 py-0.5 rounded bg-violet text-white">+ New</button>
                   </div>
-                ))}
-              </div>
-
-              <div className="border-t border-[#262d42] pt-2">
-                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1 mb-1.5">10 Basic Programs</div>
-                <div className="space-y-0.5">
-                  {programs.map((p) => (
-                    <button key={p.id} onClick={() => loadProgram(p)} className={`w-full text-left px-2 py-1.5 rounded text-xs leading-snug ${activeKey === `prog:${p.id}` ? "bg-violet text-white font-bold" : "text-slate-300 hover:bg-[#1c2336]"}`}>
-                      {p.title}
-                    </button>
+                  {showNewFile && (
+                    <form onSubmit={handleCreateFile} className="mb-2 flex gap-1">
+                      <input value={newFileName} onChange={(e) => setNewFileName(e.target.value)} placeholder="prog.py" className="flex-1 min-w-0 bg-[#0b0f19] border border-[#2f3852] rounded px-2 py-1 text-xs font-mono text-white" />
+                      <button type="submit" className="px-2 py-1 rounded bg-ice text-heavy text-[11px] font-bold">Add</button>
+                    </form>
+                  )}
+                  {customFiles.length === 0 ? (
+                    <p className="text-[11px] text-slate-500 px-1">Click + New to create a file.</p>
+                  ) : customFiles.map((f) => (
+                    <div key={f.id} onClick={() => loadCustomFile(f)} className={`flex items-center justify-between px-2 py-1 rounded text-xs font-mono cursor-pointer mb-0.5 ${activeKey === `file:${f.id}` ? "bg-violet/30 border border-violet text-white" : "text-slate-300 hover:bg-[#1c2336]"}`}>
+                      <span className="truncate">{f.filename}</span>
+                      <button onClick={(e) => { e.stopPropagation(); handleDeleteFile(f.id); }} className="opacity-70 hover:text-rose-400 ml-1">×</button>
+                    </div>
                   ))}
                 </div>
-              </div>
-            </aside>
+
+                <div className="border-t border-[#262d42] pt-2">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1 mb-1.5">10 Basic Programs</div>
+                  <div className="space-y-0.5">
+                    {programs.map((p) => (
+                      <button key={p.id} onClick={() => loadProgram(p)} className={`w-full text-left px-2 py-1.5 rounded text-xs leading-snug ${activeKey === `prog:${p.id}` ? "bg-violet text-white font-bold" : "text-slate-300 hover:bg-[#1c2336]"}`}>
+                        {p.title}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </aside>
+              <VResizer onMouseDown={startExplorerResize} title="Drag left/right to resize Files Explorer" />
+            </>
           )}
 
           {/* Main Area */}
           {isDsa && viewMode === "visual" ? (
-            /* DSA Animation View — FULL WIDTH (NO right-side code editor!) */
+            /* DSA Full-Width Animated Visualizer (NO right-side code panel!) */
             <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
               <div className="flex-1 overflow-auto bg-freeze text-heavy">
                 <DSAVisualizer initialMode={visConfig.mode} initialAlgo={visConfig.algo} autoPlay={visConfig.autoPlay} />
@@ -606,55 +686,74 @@ export default function LabSimulator({ lab, user, onBack }) {
               {terminalPanel}
             </div>
           ) : (
-            /* Full-Size VS Code Editor Stack (Editor fills all available space!) */
             <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
-              {/* Editor Tab Bar & Breadcrumb */}
-              <div className="bg-[#141926] border-b border-[#262d42] px-3 flex items-center justify-between h-8 shrink-0">
-                <div className="flex items-center gap-2 text-xs font-mono">
-                  <span className="px-2.5 py-1 rounded-t bg-[#0f1320] border-t-2 border-ice text-amber-300 font-bold">
-                    {language.toUpperCase()} {filename}
-                  </span>
-                  <span className="hidden sm:inline text-slate-500 text-[11px]">{lab.id} &gt; {filename}</span>
-                </div>
-                <span className={`text-[11px] font-mono font-bold ${phase === "success" ? "text-emerald-400" : phase === "error" ? "text-rose-400" : phase === "running" ? "text-amber-300" : "text-slate-500"}`}>
-                  {phase === "success" ? "● Passed" : phase === "error" ? "● Error" : phase === "running" ? "● Running" : "● Ready"}
-                </span>
-              </div>
-
-              {/* BIG Monaco Editor */}
-              <section className="flex-1 min-h-[240px] bg-[#0f1320]">
-                <Editor
-                  height="100%"
-                  language={MONACO_MAP[language] || "plaintext"}
-                  theme="vs-dark"
-                  value={code}
-                  onChange={(v) => setCode(v ?? "")}
-                  onMount={handleEditorMount}
-                  options={{ fontSize: 15, minimap: { enabled: false }, wordWrap: "on", automaticLayout: true, scrollBeyondLastLine: false, padding: { top: 10 } }}
-                />
-              </section>
-
-              {/* Optional Toggleable Workflow / Preview / SQL / 8085 Panel */}
-              {!isDsa && showWorkflow && (
-                <section className="h-60 shrink-0 border-t border-[#262d42]">
-                  <WorkflowPanel
-                    language={language}
-                    code={code}
-                    stdin={stdin}
-                    phase={phase}
-                    activeStep={activeStep}
-                    output={output}
-                    previewDoc={previewDoc}
-                    sim85={sim85}
-                    onStep8085={handleStep8085}
-                    onRunAll8085={() => handleRun()}
-                    onReset8085={() => { setSim85(createInitial8085()); setPhase("idle"); setOutput(null); }}
-                    onQuickSql={(q) => { setCode(q); handleRun(q); }}
-                  />
-                </section>
+              {/* Editor Tab Bar + Editor (Hidden automatically on Run so ONLY Workflow + Output show!) */}
+              {showEditor && (
+                <>
+                  <div className="bg-[#141926] border-b border-[#262d42] px-3 flex items-center justify-between h-8 shrink-0">
+                    <div className="flex items-center gap-2 text-xs font-mono">
+                      <span className="px-2.5 py-1 rounded-t bg-[#0f1320] border-t-2 border-ice text-amber-300 font-bold">
+                        {language.toUpperCase()} {filename}
+                      </span>
+                      <span className="hidden sm:inline text-slate-500 text-[11px]">{lab.id} &gt; {filename}</span>
+                    </div>
+                    <span className={`text-[11px] font-mono font-bold ${phase === "success" ? "text-emerald-400" : phase === "error" ? "text-rose-400" : phase === "running" ? "text-amber-300" : "text-slate-500"}`}>
+                      {phase === "success" ? "● Passed" : phase === "error" ? "● Error" : phase === "running" ? "● Running" : "● Ready"}
+                    </span>
+                  </div>
+                  <section className="flex-1 min-h-[140px] bg-[#0f1320]">
+                    <Editor
+                      height="100%"
+                      language={MONACO_MAP[language] || "plaintext"}
+                      theme="vs-dark"
+                      value={code}
+                      onChange={(v) => setCode(v ?? "")}
+                      onMount={handleEditorMount}
+                      options={{ fontSize: 15, minimap: { enabled: false }, wordWrap: "on", automaticLayout: true, scrollBeyondLastLine: false, padding: { top: 10 } }}
+                    />
+                  </section>
+                </>
               )}
 
-              {/* Toggleable Unified Terminal (includes Output!) */}
+              {/* Resizable Workflow Panel (fills full top when Editor is hidden on Run!) */}
+              {showWorkflow && (
+                <>
+                  {showEditor && <HResizer onMouseDown={startWorkflowResize} title="Drag up/down to resize Workflow Panel" />}
+                  <section
+                    style={showEditor ? { height: `${workflowH}px` } : undefined}
+                    className={`${showEditor ? "shrink-0" : "flex-1"} min-h-[140px] overflow-hidden`}
+                  >
+                    <WorkflowPanel
+                      language={language}
+                      code={code}
+                      stdin={stdin}
+                      phase={phase}
+                      activeStep={activeStep}
+                      output={output}
+                      previewDoc={previewDoc}
+                      sim85={sim85}
+                      onStep8085={handleStep8085}
+                      onRunAll8085={() => handleRun()}
+                      onReset8085={() => { setSim85(createInitial8085()); setPhase("idle"); setOutput(null); }}
+                      onQuickSql={(q) => { setCode(q); handleRun(q); }}
+                    />
+                  </section>
+                </>
+              )}
+
+              {/* Empty state hint if user hid all 3 panels */}
+              {!showEditor && !showWorkflow && !showTerminal && (
+                <div className="flex-1 grid place-items-center text-slate-400 text-sm gap-3 p-6 text-center">
+                  <div>
+                    <p className="mb-3">All panels are hidden.</p>
+                    <button onClick={backToEditor} className="px-4 py-2 rounded-full bg-violet text-white text-xs font-bold">
+                      Open Editor
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Resizable Unified Terminal (includes Output!) */}
               {terminalPanel}
             </div>
           )}
