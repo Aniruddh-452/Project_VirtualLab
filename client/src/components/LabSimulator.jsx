@@ -10,6 +10,15 @@ import React, { useEffect, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
 import { API } from "../api";
 import { createInitial8085, hex2, parse8085Program, runAll8085, step8085 } from "../utils/sim8085";
+import {
+  createLocalFileAt,
+  createLocalFolderAt,
+  deleteLocalEntry,
+  pickLocalFolder,
+  readLocalEntry,
+  scanDirectoryHandle,
+  writeLocalEntry
+} from "../utils/localFolder";
 import DSAVisualizer from "./DSAVisualizer";
 import QuizPanel from "./QuizPanel";
 import WorkflowPanel from "./WorkflowPanel";
@@ -113,10 +122,21 @@ export default function LabSimulator({ lab, user, onBack }) {
   const [visConfig, setVisConfig] = useState({ mode: "sort", algo: "bubble", autoPlay: false, title: "1. Bubble Sort" });
   const [workflowResetKey, setWorkflowResetKey] = useState(0);
 
+  // Local System Folder + Auto-Save (works across ALL 12 labs)
+  const [localFolder, setLocalFolder] = useState(null); // { type, name, dirHandle, entries, canWrite }
+  const [activeLocalPath, setActiveLocalPath] = useState("");
+  const [showNewLocal, setShowNewLocal] = useState(null); // null | "file" | "folder"
+  const [newLocalName, setNewLocalName] = useState("");
+  const [autoSave, setAutoSave] = useState(true);
+  const [saveState, setSaveState] = useState("idle"); // idle | dirty | saving | saved | error
+
   const editorRef = useRef(null);
   const monacoRef = useRef(null);
   const decoRef = useRef([]);
   const stepTimerRef = useRef(null);
+  const lastSavedRef = useRef({ key: "", code: "" });
+  const autoSaveTimerRef = useRef(null);
+  const saveFnRef = useRef(null);
 
   const isHtml = language === "html";
   const is8085 = language === "asm8085";
@@ -217,7 +237,7 @@ export default function LabSimulator({ lab, user, onBack }) {
     return { mode: "sort", algo: "bubble", autoPlay: true, title };
   }
 
-  // VS Code keyboard shortcuts: Ctrl+B (Files), Ctrl+` (Terminal)
+  // VS Code keyboard shortcuts: Ctrl+B (Files), Ctrl+` (Terminal), Ctrl+S (Save)
   useEffect(() => {
     function onKey(e) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
@@ -226,6 +246,9 @@ export default function LabSimulator({ lab, user, onBack }) {
       } else if ((e.ctrlKey || e.metaKey) && e.key === "`") {
         e.preventDefault();
         setShowTerminal((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        if (saveFnRef.current) saveFnRef.current(false);
       }
     }
     window.addEventListener("keydown", onKey);
@@ -264,11 +287,14 @@ export default function LabSimulator({ lab, user, onBack }) {
       const first = data.programs?.[0];
       if (first) {
         setActiveKey(`prog:${first.id}`);
+        setActiveLocalPath("");
         setFilename(first.filename);
         setLanguage(first.language);
         setCode(first.starter_code);
         setStdin(first.sample_stdin || "");
         setPreviewDoc(first.starter_code);
+        lastSavedRef.current = { key: `prog:${first.id}`, code: first.starter_code };
+        setSaveState("idle");
         if (lab.mode === "dsa") {
           setVisConfig({ ...syncDsaConfig(first.filename, first.title), autoPlay: false });
         }
@@ -280,11 +306,15 @@ export default function LabSimulator({ lab, user, onBack }) {
   }, [lab.id]);
 
   function loadProgram(p) {
-    setActiveKey(`prog:${p.id}`);
+    const key = `prog:${p.id}`;
+    setActiveKey(key);
+    setActiveLocalPath("");
     setFilename(p.filename);
     setLanguage(p.language);
     setCode(p.starter_code);
     setStdin(p.sample_stdin || "");
+    lastSavedRef.current = { key, code: p.starter_code };
+    setSaveState("idle");
     resetWorkflow(p.starter_code, false);
     if (isDsa) {
       setVisConfig(syncDsaConfig(p.filename, p.title));
@@ -294,15 +324,116 @@ export default function LabSimulator({ lab, user, onBack }) {
   }
 
   function loadCustomFile(f) {
-    setActiveKey(`file:${f.id}`);
+    const key = `file:${f.id}`;
+    setActiveKey(key);
+    setActiveLocalPath("");
     setFilename(f.filename);
     setLanguage(f.language);
     setCode(f.code);
     setStdin("");
+    lastSavedRef.current = { key, code: f.code };
+    setSaveState("idle");
     resetWorkflow(f.code, false);
     if (isDsa) setVisConfig({ ...syncDsaConfig(f.filename, f.filename), autoPlay: false });
     setViewMode("code");
     setShowEditor(true);
+  }
+
+  async function refreshLocalFolder(folderOverride) {
+    const target = folderOverride || localFolder;
+    if (!target?.dirHandle) return;
+    const entries = await scanDirectoryHandle(target.dirHandle);
+    setLocalFolder({ ...target, entries });
+  }
+
+  async function handleOpenFolder() {
+    try {
+      const folder = await pickLocalFolder();
+      setLocalFolder(folder);
+      setShowExplorer(true);
+      setShowNewLocal(null);
+      notify(folder.canWrite ? `Opened folder: ${folder.name} (Auto-Save ready)` : `Opened folder: ${folder.name} (read-only)`);
+    } catch (err) {
+      if (err?.name !== "AbortError") notify(`Folder open error: ${err.message}`);
+    }
+  }
+
+  async function handleLoadLocalFile(entry) {
+    try {
+      const text = await readLocalEntry(entry);
+      const lang = guessLangFromFile(entry.name, lab.default_lang);
+      const key = `local:${entry.path}`;
+      setActiveKey(key);
+      setActiveLocalPath(entry.path);
+      setFilename(entry.name);
+      setLanguage(lang);
+      setCode(text);
+      setStdin("");
+      lastSavedRef.current = { key, code: text };
+      setSaveState(localFolder?.canWrite ? "saved" : "idle");
+      resetWorkflow(text, false);
+      if (isDsa) setVisConfig({ ...syncDsaConfig(entry.name, entry.name), autoPlay: false });
+      setViewMode("code");
+      setShowEditor(true);
+    } catch (err) {
+      notify(err.message || "Could not open file");
+    }
+  }
+
+  async function handleCreateLocalItem(e) {
+    e.preventDefault();
+    const raw = newLocalName.trim();
+    if (!raw || !localFolder?.dirHandle) return;
+    try {
+      if (showNewLocal === "folder") {
+        const createdPath = await createLocalFolderAt(localFolder.dirHandle, raw);
+        await refreshLocalFolder();
+        setNewLocalName("");
+        setShowNewLocal(null);
+        notify(`Folder created: ${createdPath}`);
+      } else {
+        const extMap = { c: "c", python: "py", java: "java", php: "php", r: "R", sql: "sql", bash: "sh", html: "html", asm8085: "asm" };
+        const finalPath = raw.split("/").pop().includes(".") ? raw : `${raw}.${extMap[lab.default_lang] || "py"}`;
+        const baseName = finalPath.split("/").pop();
+        const lang = guessLangFromFile(baseName, lab.default_lang);
+        const starter = starterForLang(baseName, lang);
+        const created = await createLocalFileAt(localFolder.dirHandle, finalPath, starter);
+        await refreshLocalFolder();
+        const key = `local:${created.path}`;
+        setActiveKey(key);
+        setActiveLocalPath(created.path);
+        setFilename(created.fileName);
+        setLanguage(lang);
+        setCode(starter);
+        setStdin("");
+        lastSavedRef.current = { key, code: starter };
+        setSaveState("saved");
+        setNewLocalName("");
+        setShowNewLocal(null);
+        resetWorkflow(starter, true);
+        if (isDsa) setVisConfig({ ...syncDsaConfig(created.fileName, created.fileName), autoPlay: false });
+        setViewMode("code");
+        setShowEditor(true);
+        notify(`Created & saved: ${created.path}`);
+      }
+    } catch (err) {
+      notify(err.message || "Create failed");
+    }
+  }
+
+  async function handleDeleteLocalFile(entry) {
+    if (!localFolder?.canWrite) return;
+    try {
+      await deleteLocalEntry(entry.parentHandle, entry.name);
+      if (activeLocalPath === entry.path) {
+        setActiveLocalPath("");
+        setSaveState("idle");
+      }
+      await refreshLocalFolder();
+      notify(`Deleted ${entry.name}`);
+    } catch (err) {
+      notify(err.message || "Delete failed");
+    }
   }
 
   function backToEditor() {
@@ -322,11 +453,15 @@ export default function LabSimulator({ lab, user, onBack }) {
     const files = res.customFiles || [];
     setCustomFiles(files);
     const created = files.find((f) => f.filename === res.filename);
-    if (created) setActiveKey(`file:${created.id}`);
+    const key = created ? `file:${created.id}` : activeKey;
+    if (created) setActiveKey(key);
+    setActiveLocalPath("");
     setFilename(res.filename);
     setLanguage(lang);
     setCode(starter);
     setStdin("");
+    lastSavedRef.current = { key, code: starter };
+    setSaveState("saved");
     setNewFileName("");
     setShowNewFile(false);
     // Reset workflow cleanly for the new file across ALL 12 labs
@@ -339,11 +474,53 @@ export default function LabSimulator({ lab, user, onBack }) {
     notify(`Created ${res.filename} (workflow reset)`);
   }
 
-  async function handleSaveFile() {
-    const res = await API.saveFile({ labId: lab.id, filename, language, code });
-    setCustomFiles(res.customFiles || []);
-    notify(`Saved ${res.filename}`);
+  async function handleSaveFile(silent = false) {
+    try {
+      setSaveState("saving");
+      if (activeKey.startsWith("local:") && localFolder?.canWrite) {
+        const entry = localFolder.entries.find((en) => en.kind === "file" && en.path === activeLocalPath);
+        if (!entry) throw new Error("Local file not found");
+        await writeLocalEntry(entry, code);
+        lastSavedRef.current = { key: activeKey, code };
+        setSaveState("saved");
+        if (!silent) notify(`Saved to disk: ${entry.path}`);
+        return;
+      }
+
+      const res = await API.saveFile({ labId: lab.id, filename, language, code });
+      const files = res.customFiles || [];
+      setCustomFiles(files);
+      const savedEntry = files.find((f) => f.filename === res.filename);
+      const nextKey = savedEntry ? `file:${savedEntry.id}` : activeKey;
+      setActiveKey(nextKey);
+      lastSavedRef.current = { key: nextKey, code };
+      setSaveState("saved");
+      if (!silent) notify(`Saved ${res.filename}`);
+    } catch (err) {
+      setSaveState("error");
+      if (!silent) notify(`Save failed: ${err.message}`);
+    }
   }
+
+  saveFnRef.current = handleSaveFile;
+
+  // VS Code-style Auto-Save (700ms debounce):
+  // - Local folder files save directly to disk
+  // - My Files save directly to SQLite backend
+  useEffect(() => {
+    if (!autoSave) return;
+    const isSavable = (activeKey.startsWith("local:") && localFolder?.canWrite) || activeKey.startsWith("file:");
+    if (!isSavable) return;
+    if (lastSavedRef.current.key !== activeKey) return;
+    if (lastSavedRef.current.code === code) return;
+
+    setSaveState("dirty");
+    clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = setTimeout(() => {
+      handleSaveFile(true);
+    }, 700);
+    return () => clearTimeout(autoSaveTimerRef.current);
+  }, [code, activeKey, autoSave, localFolder]);
 
   async function handleDeleteFile(id) {
     await API.deleteFile(id);
@@ -628,7 +805,7 @@ export default function LabSimulator({ lab, user, onBack }) {
           {viewMode === "code" && (
             <>
               <button onClick={handleDownload} className="hidden lg:inline-block px-2.5 py-1 rounded bg-[#232a3e] hover:bg-[#313b56] text-[11px] font-semibold">Download</button>
-              <button onClick={handleSaveFile} className="px-2.5 py-1 rounded bg-lilac text-heavy text-[11px] font-bold">Save</button>
+              <button onClick={() => handleSaveFile(false)} className="px-2.5 py-1 rounded bg-lilac text-heavy text-[11px] font-bold">Save</button>
               {user?.role === "student" && (
                 <button onClick={handleSubmitRecord} className="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-600 text-black text-[11px] font-extrabold">Submit</button>
               )}
@@ -699,6 +876,82 @@ export default function LabSimulator({ lab, user, onBack }) {
           {showExplorer && (
             <>
               <aside style={{ width: `${explorerW}px` }} className="shrink-0 bg-[#111624] overflow-y-auto p-2.5 flex flex-col gap-3">
+                {/* System Local Folder Section (VS Code Open Folder + Auto-Save) */}
+                <div className="border-b border-[#262d42] pb-2.5">
+                  {!localFolder ? (
+                    <button
+                      onClick={handleOpenFolder}
+                      className="w-full py-1.5 px-2.5 rounded-lg bg-[#1c2438] hover:bg-[#27324d] border border-ice/40 text-ice text-[11px] font-bold flex items-center justify-center gap-1.5 transition"
+                      title="Open any folder from your computer with Auto-Save"
+                    >
+                      <span>📂</span> Open Folder
+                    </button>
+                  ) : (
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-1 px-1">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-ice truncate" title={localFolder.name}>
+                          📂 {localFolder.name}
+                        </span>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          {localFolder.canWrite && (
+                            <>
+                              <button onClick={() => setShowNewLocal(showNewLocal === "file" ? null : "file")} title="New File in Folder" className="px-1 py-0.5 rounded hover:bg-[#232a3e] text-[10px] font-bold text-slate-300">+F</button>
+                              <button onClick={() => setShowNewLocal(showNewLocal === "folder" ? null : "folder")} title="New Subfolder" className="px-1 py-0.5 rounded hover:bg-[#232a3e] text-[10px] font-bold text-slate-300">+D</button>
+                              <button onClick={() => refreshLocalFolder()} title="Refresh Folder" className="px-1 py-0.5 rounded hover:bg-[#232a3e] text-[11px] text-slate-300">↻</button>
+                            </>
+                          )}
+                          <button onClick={() => { setLocalFolder(null); setActiveLocalPath(""); setShowNewLocal(null); }} title="Close Folder" className="px-1 py-0.5 rounded hover:bg-[#232a3e] text-xs text-slate-400 hover:text-white">×</button>
+                        </div>
+                      </div>
+
+                      {!localFolder.canWrite && (
+                        <div className="text-[10px] text-amber-300 px-1">Read-only mode (use Chrome/Edge for disk auto-save)</div>
+                      )}
+
+                      {showNewLocal && (
+                        <form onSubmit={handleCreateLocalItem} className="flex gap-1 px-0.5 py-1">
+                          <input
+                            value={newLocalName}
+                            onChange={(e) => setNewLocalName(e.target.value)}
+                            placeholder={showNewLocal === "folder" ? "folder_name" : "script.py"}
+                            className="flex-1 min-w-0 bg-[#0b0f19] border border-[#2f3852] rounded px-2 py-1 text-xs font-mono text-white"
+                            autoFocus
+                          />
+                          <button type="submit" className="px-2 py-1 rounded bg-ice text-heavy text-[11px] font-bold">Add</button>
+                        </form>
+                      )}
+
+                      <div className="max-h-44 overflow-y-auto space-y-0.5">
+                        {localFolder.entries.length === 0 ? (
+                          <p className="text-[11px] text-slate-500 px-1">Empty folder. Click +F to create a file.</p>
+                        ) : localFolder.entries.map((entry) =>
+                          entry.kind === "directory" ? (
+                            <div
+                              key={entry.path}
+                              style={{ paddingLeft: `${8 + entry.depth * 10}px` }}
+                              className="py-0.5 text-[11px] font-mono text-slate-400 truncate"
+                            >
+                              📁 {entry.name}
+                            </div>
+                          ) : (
+                            <div
+                              key={entry.path}
+                              onClick={() => handleLoadLocalFile(entry)}
+                              style={{ paddingLeft: `${8 + entry.depth * 10}px` }}
+                              className={`flex items-center justify-between pr-1.5 py-1 rounded text-xs font-mono cursor-pointer ${activeKey === `local:${entry.path}` ? "bg-ice/20 border border-ice/60 text-white" : "text-slate-300 hover:bg-[#1c2336]"}`}
+                            >
+                              <span className="truncate">{entry.name}</span>
+                              {localFolder.canWrite && (
+                                <button onClick={(e) => { e.stopPropagation(); handleDeleteLocalFile(entry); }} className="opacity-60 hover:opacity-100 hover:text-rose-400 ml-1">×</button>
+                              )}
+                            </div>
+                          )
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
                 <div>
                   <div className="flex items-center justify-between px-1 mb-1.5">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">My Files</span>
@@ -754,11 +1007,16 @@ export default function LabSimulator({ lab, user, onBack }) {
                       <span className="px-2.5 py-1 rounded-t bg-[#0f1320] border-t-2 border-ice text-amber-300 font-bold">
                         {language.toUpperCase()} {filename}
                       </span>
-                      <span className="hidden sm:inline text-slate-500 text-[11px]">{lab.id} &gt; {filename}</span>
+                      <span className="hidden sm:inline text-slate-500 text-[11px]">{activeLocalPath ? `${localFolder?.name}/${activeLocalPath}` : `${lab.id} > ${filename}`}</span>
                     </div>
-                    <span className={`text-[11px] font-mono font-bold ${phase === "success" ? "text-emerald-400" : phase === "error" ? "text-rose-400" : phase === "running" ? "text-amber-300" : "text-slate-500"}`}>
-                      {phase === "success" ? "● Passed" : phase === "error" ? "● Error" : phase === "running" ? "● Running" : "● Ready"}
-                    </span>
+                    <div className="flex items-center gap-3">
+                      <span className={`text-[11px] font-mono ${saveState === "saving" ? "text-amber-300" : saveState === "saved" ? "text-emerald-400" : saveState === "dirty" ? "text-amber-300" : saveState === "error" ? "text-rose-400" : "text-slate-500"}`}>
+                        {saveState === "saving" ? "Saving..." : saveState === "saved" ? "✓ Auto-saved" : saveState === "dirty" ? "● Unsaved" : saveState === "error" ? "✗ Save failed" : ""}
+                      </span>
+                      <span className={`text-[11px] font-mono font-bold ${phase === "success" ? "text-emerald-400" : phase === "error" ? "text-rose-400" : phase === "running" ? "text-amber-300" : "text-slate-500"}`}>
+                        {phase === "success" ? "● Passed" : phase === "error" ? "● Error" : phase === "running" ? "● Running" : "● Ready"}
+                      </span>
+                    </div>
                   </div>
                   <section className="flex-1 min-h-[140px] bg-[#0f1320]">
                     <Editor
@@ -829,6 +1087,13 @@ export default function LabSimulator({ lab, user, onBack }) {
           <button onClick={() => setShowTerminal((v) => !v)} className="hidden sm:inline hover:underline">{showTerminal ? "Hide Terminal" : "Show Terminal"}</button>
         </div>
         <div className="flex items-center gap-3">
+          <button
+            onClick={() => setAutoSave((v) => !v)}
+            title="Toggle Auto-Save (disk files & My Files)"
+            className="hover:underline font-bold"
+          >
+            Auto Save: {autoSave ? "ON" : "OFF"}
+          </button>
           <span>Ln {cursorPos.ln}, Col {cursorPos.col}</span>
           <span className="hidden sm:inline">UTF-8</span>
           <span className="uppercase font-bold">{language}</span>
