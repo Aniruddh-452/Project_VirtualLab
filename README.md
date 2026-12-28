@@ -1,50 +1,77 @@
 # SAASC Virtual Lab — Srimad Andavan Arts & Science College
-my first change in karthib's repo
-Full-stack Virtual Computer Science Lab built with **React (Vite) + Tailwind CSS + Monaco Editor + Axios** (`client/`), **Node.js + Express + CORS + SQLite (`better-sqlite3`)** (`server/`), and the **Piston API** (`https://emkc.org/api/v2/piston/execute`).
+
+Full-stack Computer Science Virtual Lab built with **React (Vite) + Tailwind CSS + Monaco Editor + Axios** (`client/`), **Node.js 24 + Express + built-in `node:sqlite`** (`server/`), and local + free **Wandbox API** (`https://wandbox.org/api/compile.json`) code execution.
+
+---
+
+## Option 1: Run with Docker (Zero Manual Installs — Recommended)
+
+Anyone who clones this repo only needs **Docker Desktop** (no need to install Node.js, npm, Python, JDK, or GCC).
+
+```bash
+git clone https://github.com/karthi1904/Project_VirtualLab.git
+cd Project_VirtualLab
+docker compose up --build
+```
+
+Then open: **`http://localhost:5173`**
+
+- Frontend (Nginx + React build): `http://localhost:5173`
+- Backend (Node 24 + Python 3 + JDK + GCC + G++): `http://localhost:5000`
+- All 4 SQLite databases (`students.db`, `staff.db`, `admin.db`, `lab.db`) persist automatically inside the `saasc_data` Docker volume.
+
+Useful commands:
+```bash
+# Run in background
+docker compose up -d --build
+
+# View logs
+docker compose logs -f
+
+# Stop containers (data stays safe)
+docker compose down
+```
+
+### Default Login Accounts (Seeded Automatically)
+- **Staff:** `STAFF001` / `staff123` (`meera@campusvlab.edu`)
+- **Admin:** `ADMIN001` / `admin123` (`admin@campusvlab.edu`)
+- **Student:** Register directly from the Student Login / Register page.
+
+---
+
+## Option 2: Run Locally (Without Docker)
+
+Double-click **`start.bat`** on Windows, or run manually:
+
+```powershell
+# Terminal 1 - Backend (Port 5000)
+cd server
+npm.cmd install
+npm.cmd run dev
+
+# Terminal 2 - Frontend (Port 5173)
+cd client
+npm.cmd install
+npm.cmd run dev
+```
 
 ## Folder Structure
 
 ```text
 Project_VirtualLab/
+├── docker-compose.yml
 ├── client/
-│   ├── index.html
-│   ├── package.json
-│   ├── postcss.config.js
-│   ├── tailwind.config.js
-│   ├── vite.config.js
+│   ├── Dockerfile
+│   ├── nginx.conf
+│   ├── .dockerignore
+│   ├── public/saasc-logo.jpg
 │   └── src/
-│       ├── api.js
-│       ├── App.jsx
-│       ├── index.css
-│       ├── main.jsx
-│       └── components/
-│           └── LabEditor.jsx
 ├── server/
+│   ├── Dockerfile
+│   ├── .dockerignore
 │   ├── db.js
-│   ├── package.json
+│   ├── exec.js
+│   ├── curriculum.js
 │   └── server.js
-├── .gitignore
-└── README.md
+└── start.bat
 ```
-
-## Setup & Run (Requires Node.js LTS)
-
-### 1. Backend (`http://localhost:5000`)
-```powershell
-cd server
-npm install
-npm run dev
-```
-
-### 2. Frontend (`http://localhost:5173`)
-```powershell
-cd client
-npm install
-npm run dev
-```
-
-## API Endpoints
-- `GET /api/health` — Server & SQLite status
-- `GET /api/exercises?language=python` — List exercises & sample test cases
-- `GET /api/exercises/:id` — Single exercise details
-- `POST /api/run` — Execute code via Piston API (`PISTON_URL` env override supported)

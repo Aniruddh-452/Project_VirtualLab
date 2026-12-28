@@ -19,7 +19,8 @@ fs.mkdirSync(DB_DIR, { recursive: true });
 const studentsDb = new DatabaseSync(path.join(DB_DIR, "students.db"));
 const staffDb = new DatabaseSync(path.join(DB_DIR, "staff.db"));
 const adminDb = new DatabaseSync(path.join(DB_DIR, "admin.db"));
-const labDb = new DatabaseSync(path.join(__dirname, "lab.db"));
+const LAB_DB_PATH = process.env.LAB_DB_PATH || path.join(__dirname, "lab.db");
+const labDb = new DatabaseSync(LAB_DB_PATH);
 
 for (const d of [studentsDb, staffDb, adminDb, labDb]) {
   d.exec("PRAGMA journal_mode = WAL;");
