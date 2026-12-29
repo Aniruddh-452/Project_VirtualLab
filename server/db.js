@@ -9,7 +9,12 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
-const { DatabaseSync } = require("node:sqlite");
+let DatabaseSync;
+try {
+  ({ DatabaseSync } = require("node:sqlite"));
+} catch {
+  DatabaseSync = require("better-sqlite3");
+}
 const { LABS } = require("./curriculum");
 const QUIZZES = { ...require("./quizzes_a"), ...require("./quizzes_b") };
 

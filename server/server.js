@@ -9,6 +9,7 @@ const express = require("express");
 const cors = require("cors");
 const { studentsDb, staffDb, adminDb, labDb, hashPassword, verifyPassword, logAction } = require("./db");
 const { CLASSES } = require("./curriculum");
+const { FAQ_CATEGORIES, FAQS, getSuggestedQuestions, answerFaqQuestion } = require("./faq");
 const {
   runCode,
   startInteractiveRun,
@@ -91,6 +92,24 @@ app.get("/api/health", (req, res) => {
 app.get("/api/meta", (req, res) => {
   const labs = labDb.prepare("SELECT * FROM labs ORDER BY rowid ASC").all();
   res.json({ classes: CLASSES, labs });
+});
+
+// ---------- AI-Powered FAQ Chatbot Endpoints ----------
+app.get("/api/faq", (req, res) => {
+  const category = req.query.category || "all";
+  const suggested = getSuggestedQuestions(category, 6);
+  const items = category === "all" ? FAQS : FAQS.filter((f) => f.category === category);
+  res.json({
+    categories: FAQ_CATEGORIES,
+    suggested,
+    faqs: items.map(({ id, category: cat, question, answer }) => ({ id, category: cat, question, answer }))
+  });
+});
+
+app.post("/api/faq/ask", (req, res) => {
+  const { question } = req.body || {};
+  const result = answerFaqQuestion(question);
+  res.json(result);
 });
 
 // ---------- Separate REGISTER Endpoints (Student / Staff / Admin) ----------
