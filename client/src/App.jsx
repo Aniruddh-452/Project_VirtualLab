@@ -5,6 +5,7 @@ import AuthPortal from "./components/AuthPortal";
 import StudentPortal from "./components/StudentPortal";
 import StaffPortal from "./components/StaffPortal";
 import AdminPortal from "./components/AdminPortal";
+import FAQChatbot from "./components/FAQChatbot";
 
 const PORTALS = [
   { id: "student", label: "Student Login", desc: "Labs, Editor & Quiz" },
@@ -173,6 +174,9 @@ export default function App() {
           </>
         )}
       </main>
+
+      {/* AI-Powered FAQ Chatbot (available across all portals) */}
+      <FAQChatbot user={user} />
     </div>
   );
 }

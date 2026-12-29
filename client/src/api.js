@@ -44,6 +44,8 @@ export function revokeSessionOnUnload() {
 export const API = {
   health: () => api.get("/health").then((r) => r.data),
   meta: () => api.get("/meta").then((r) => r.data),
+  getFaqs: (category = "all") => api.get("/faq", { params: { category } }).then((r) => r.data),
+  askFaq: (question) => api.post("/faq/ask", { question }).then((r) => r.data),
   me: () => api.get("/auth/me").then((r) => r.data),
   register: (role, payload) => api.post(`/auth/${role}/register`, payload).then((r) => r.data),
   login: (role, payload) => api.post(`/auth/${role}/login`, payload).then((r) => r.data),
